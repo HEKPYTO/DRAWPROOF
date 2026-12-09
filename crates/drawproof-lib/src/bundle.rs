@@ -423,7 +423,37 @@ impl Bundle {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
+        check_within_load_cap(bytes.len() as u64)?;
         std::fs::write(path, bytes)
             .map_err(|error| field("bundle", format!("{}: {error}", path.display())))
+    }
+}
+
+fn check_within_load_cap(len: u64) -> Result<()> {
+    if len > files::MAX_BUNDLE_BYTES {
+        return Err(field(
+            "bundle",
+            format!(
+                "serialized length {len} exceeds {} bytes",
+                files::MAX_BUNDLE_BYTES
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_within_load_cap;
+    use crate::files::MAX_BUNDLE_BYTES;
+
+    #[test]
+    fn within_load_cap_accepts_cap_and_rejects_over() {
+        assert!(check_within_load_cap(0).is_ok());
+        assert!(check_within_load_cap(MAX_BUNDLE_BYTES).is_ok());
+        let err = check_within_load_cap(MAX_BUNDLE_BYTES + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bundle"), "{err}");
     }
 }
