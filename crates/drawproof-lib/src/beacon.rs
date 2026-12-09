@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use drand::{Beacon, ChainInfo, UnixTime, VerifiedBeacon, Verifier, chains};
@@ -25,8 +26,15 @@ pub fn parse(bytes: &[u8]) -> Result<Beacon> {
         .map_err(|error| field("beacon.signature", error.to_string()))
 }
 
+static VERIFIER: OnceLock<Result<Verifier, String>> = OnceLock::new();
+
 pub fn verify(beacon: &Beacon) -> Result<VerifiedBeacon> {
-    let verifier = Verifier::new(&chain()).map_err(|error| field("beacon", error.to_string()))?;
+    let verifier = VERIFIER.get_or_init(|| {
+        Verifier::new(&chain()).map_err(|error| error.to_string())
+    });
+    let verifier = verifier
+        .as_ref()
+        .map_err(|error| field("beacon", error.clone()))?;
     verifier
         .verify(beacon)
         .map_err(|error| field("beacon.signature", error.to_string()))
