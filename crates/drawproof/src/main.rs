@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use drawproof_lib::commitment::Commitment;
 use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
 use drawproof_lib::manifest::Manifest;
-use drawproof_lib::{beacon, bundle, keyfile, receipt, report};
+use drawproof_lib::{beacon, bundle, keyfile, log, receipt, report};
 
 #[derive(Parser)]
 #[command(
@@ -248,7 +248,21 @@ fn draw(args: Draw) -> Result<()> {
                 "receipt.signed_at_round: selection round {selection} already emitted; refuse to sign late"
             );
         }
-        receipts.push(receipt::sign(&commitment, &key, &name, latest.round())?);
+        let genesis = log::genesis_hash(&name, &key.verifying_key().to_bytes())?;
+        let entry = log::LogEntry {
+            server: name.clone(),
+            index: 0,
+            signed_at_round: latest.round(),
+            commitment_sha256: hex::encode(commitment.sha256()?),
+            prev_hash: hex::encode(genesis),
+        };
+        receipts.push(receipt::sign(
+            &commitment,
+            &key,
+            &name,
+            latest.round(),
+            &entry,
+        )?);
     }
     let selection = commitment
         .round

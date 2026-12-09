@@ -9,7 +9,7 @@ use crate::error::{Result, field};
 use crate::manifest::{Manifest, leaf_hash};
 use crate::{beacon, derive, files, merkle, receipt, util};
 
-pub const VERSION: &str = "drawproof/v1";
+pub const VERSION: &str = "drawproof/v2";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

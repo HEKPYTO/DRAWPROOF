@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use assert_cmd::Command;
-use drawproof_lib::{commitment::Commitment, keyfile};
+use drawproof_lib::{commitment::Commitment, keyfile, log};
 use predicates::str::contains;
 use serde_json::{Value, json};
 use tiny_http::{Header, Response, Server};
@@ -70,12 +70,15 @@ fn sign_refuses_when_selection_round_is_fetchable() {
             &url,
             "--timeout",
             "10",
+            "--log",
+            dir.path().join("signer.log").to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
         ])
         .assert()
         .failure()
         .stderr(contains("already available"));
+    assert!(!dir.path().join("signer.log").exists());
 }
 
 fn write_key(dir: &std::path::Path) -> PathBuf {
@@ -111,6 +114,8 @@ fn sign_refuses_when_latest_predates_commitment_round() {
             &url,
             "--timeout",
             "10",
+            "--log",
+            dir.path().join("signer.log").to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
         ])
@@ -118,6 +123,7 @@ fn sign_refuses_when_latest_predates_commitment_round() {
         .failure()
         .stderr(contains("predates commitment round"));
     assert!(!out.exists());
+    assert!(!dir.path().join("signer.log").exists());
 }
 
 #[test]
@@ -139,6 +145,8 @@ fn sign_returns_a_bound_receipt() {
             &url,
             "--timeout",
             "10",
+            "--log",
+            dir.path().join("signer.log").to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
         ])
@@ -168,10 +176,239 @@ fn sign_refuses_after_the_selection_round_exists() {
             &url,
             "--timeout",
             "10",
+            "--log",
+            dir.path().join("signer.log").to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
         ])
         .assert()
         .failure()
         .stderr(contains("selection round"));
+}
+
+fn write_commitment_as(dir: &Path, name: &str, round: u64, nonce: u8) -> PathBuf {
+    let path = dir.join(name);
+    let commitment = Commitment::new([1u8; 32], 10, 3, round, [nonce; 32]);
+    fs::write(&path, serde_json::to_vec(&commitment).unwrap()).unwrap();
+    path
+}
+
+fn read_entries(path: &Path) -> Vec<log::LogEntry> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sign_cmd(key: &Path, commitment: &Path, url: &str, out: &Path, log_path: &Path) -> Command {
+    let mut command = Command::cargo_bin("drawproof-server").unwrap();
+    command.args([
+        "sign",
+        "--key",
+        key.to_str().unwrap(),
+        "--commitment",
+        commitment.to_str().unwrap(),
+        "--beacon-url",
+        url,
+        "--timeout",
+        "10",
+        "--log",
+        log_path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    command
+}
+
+#[test]
+fn sign_appends_entry_before_receipt_value_matches_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let entries = read_entries(&log_path);
+    assert_eq!(entries.len(), 1);
+    let receipt: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let (_, signing) = keyfile::load(&key).unwrap();
+    let genesis = log::genesis_hash("server-a", &signing.verifying_key().to_bytes()).unwrap();
+    assert_eq!(entries[0].prev_hash, hex_bytes(&genesis));
+    assert_eq!(
+        receipt["log_entry_hash"],
+        json!(hex_bytes(&log::entry_hash(&entries[0]).unwrap()))
+    );
+    assert_eq!(receipt["log_head_hash"], receipt["log_entry_hash"]);
+    assert_eq!(receipt["log_index"], json!(0));
+    assert_eq!(receipt["log_head_len"], json!(1));
+    assert_eq!(
+        receipt["commitment_sha256"],
+        json!(entries[0].commitment_sha256)
+    );
+}
+
+#[test]
+fn second_sign_increments_index_and_chains_prev() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let first = write_commitment_as(dir.path(), "c1.json", 34_230_592, 2);
+    let second = write_commitment_as(dir.path(), "c2.json", 34_230_592, 3);
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 4);
+    sign_cmd(&key, &first, &url, &dir.path().join("r1.json"), &log_path)
+        .assert()
+        .success();
+    sign_cmd(&key, &second, &url, &dir.path().join("r2.json"), &log_path)
+        .assert()
+        .success();
+    let entries = read_entries(&log_path);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].index, 1);
+    assert_eq!(
+        entries[1].prev_hash,
+        hex_bytes(&log::entry_hash(&entries[0]).unwrap())
+    );
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("r2.json")).unwrap()).unwrap();
+    assert_eq!(receipt["log_index"], json!(1));
+    assert_eq!(receipt["log_head_len"], json!(2));
+}
+
+#[test]
+fn corrupt_tail_refuses_and_writes_no_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let first = write_commitment_as(dir.path(), "c1.json", 34_230_592, 2);
+    let second = write_commitment_as(dir.path(), "c2.json", 34_230_592, 3);
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 4);
+    sign_cmd(&key, &first, &url, &dir.path().join("r1.json"), &log_path)
+        .assert()
+        .success();
+    fs::write(&log_path, "{\"bogus\":true}\n").unwrap();
+    let before = fs::read(&log_path).unwrap();
+    let out2 = dir.path().join("r2.json");
+    sign_cmd(&key, &second, &url, &out2, &log_path)
+        .assert()
+        .failure();
+    assert!(!out2.exists());
+    assert_eq!(fs::read(&log_path).unwrap(), before);
+}
+
+#[test]
+fn partial_last_line_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let first = write_commitment_as(dir.path(), "c1.json", 34_230_592, 2);
+    let second = write_commitment_as(dir.path(), "c2.json", 34_230_592, 3);
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 4);
+    sign_cmd(&key, &first, &url, &dir.path().join("r1.json"), &log_path)
+        .assert()
+        .success();
+    let mut bytes = fs::read(&log_path).unwrap();
+    bytes.extend_from_slice(b"{\"server\":\"server-a\",\"index\":1");
+    fs::write(&log_path, &bytes).unwrap();
+    let out2 = dir.path().join("r2.json");
+    sign_cmd(&key, &second, &url, &out2, &log_path)
+        .assert()
+        .failure();
+    assert!(!out2.exists());
+    assert_eq!(fs::read(&log_path).unwrap(), bytes);
+}
+
+#[test]
+fn retry_same_commitment_reissues_existing_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 4);
+    let out1 = dir.path().join("r1.json");
+    let out2 = dir.path().join("r2.json");
+    sign_cmd(&key, &commitment, &url, &out1, &log_path)
+        .assert()
+        .success();
+    sign_cmd(&key, &commitment, &url, &out2, &log_path)
+        .assert()
+        .success();
+    assert_eq!(read_entries(&log_path).len(), 1);
+    assert_eq!(fs::read(&out1).unwrap(), fs::read(&out2).unwrap());
+}
+
+#[test]
+fn receipt_out_unwritable_leaves_orphan_entry_no_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    let out = dir.path().join("missing").join("receipt.json");
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .failure();
+    assert!(!out.exists());
+    assert_eq!(read_entries(&log_path).len(), 1);
+}
+
+#[test]
+fn parallel_signs_chain_stays_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 8);
+    let mut handles = Vec::new();
+    for nonce in 10u8..14 {
+        let commitment =
+            write_commitment_as(dir.path(), &format!("c{nonce}.json"), 34_230_592, nonce);
+        let out = dir.path().join(format!("r{nonce}.json"));
+        let key = key.clone();
+        let log_path = log_path.clone();
+        let url = url.clone();
+        handles.push(thread::spawn(move || {
+            sign_cmd(&key, &commitment, &url, &out, &log_path)
+                .assert()
+                .success();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let entries = read_entries(&log_path);
+    assert_eq!(entries.len(), 4);
+    let mut indices: Vec<u64> = entries.iter().map(|entry| entry.index).collect();
+    indices.sort_unstable();
+    assert_eq!(indices, vec![0, 1, 2, 3]);
+    let (_, signing) = keyfile::load(&key).unwrap();
+    let mut tip_signature = String::new();
+    for nonce in 10u8..14 {
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(dir.path().join(format!("r{nonce}.json"))).unwrap())
+                .unwrap();
+        if receipt["log_index"] == json!(3) {
+            tip_signature = receipt["log_head_signature"].as_str().unwrap().to_string();
+        }
+    }
+    let last_hash = log::entry_hash(entries.last().unwrap()).unwrap();
+    let head = log::LogHead {
+        len: 4,
+        head_hash: hex_bytes(&last_hash),
+        signature: tip_signature,
+    };
+    log::audit(
+        &entries,
+        "server-a",
+        &signing.verifying_key().to_bytes(),
+        Some(&head),
+    )
+    .unwrap();
 }

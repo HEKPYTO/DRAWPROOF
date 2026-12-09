@@ -106,25 +106,22 @@ fn validate_entry(entry: &LogEntry, path: &str) -> Result<()> {
 }
 
 pub fn verify_snapshot(
-    server: &str,
     public_key: &[u8; 32],
-    signed_at_round: u64,
-    commitment_sha256: &str,
-    log_index: u64,
-    log_prev_hash: &str,
+    entry: &LogEntry,
     log_entry_hash: &str,
     head: &LogHead,
 ) -> Result<()> {
-    util::validate_name(server, "receipt.server")?;
-    if signed_at_round == 0 {
+    util::validate_name(&entry.server, "receipt.server")?;
+    if entry.signed_at_round == 0 {
         return Err(field("receipt.signed_at_round", "must be positive"));
     }
-    util::canonical::<32>(commitment_sha256, "receipt.commitment_sha256")?;
-    util::canonical::<32>(log_prev_hash, "receipt.log_prev_hash")?;
+    util::canonical::<32>(&entry.commitment_sha256, "receipt.commitment_sha256")?;
+    util::canonical::<32>(&entry.prev_hash, "receipt.log_prev_hash")?;
     let claimed_entry = util::canonical::<32>(log_entry_hash, "receipt.log_entry_hash")?;
     let claimed_head = util::canonical::<32>(&head.head_hash, "receipt.log_head_hash")?;
     let signature_bytes = util::canonical::<64>(&head.signature, "receipt.log_head_signature")?;
-    let expected_len = log_index
+    let expected_len = entry
+        .index
         .checked_add(1)
         .ok_or_else(|| field("receipt.log_head_len", "overflow"))?;
     if head.len != expected_len {
@@ -133,14 +130,7 @@ pub fn verify_snapshot(
             "does not match log_index + 1",
         ));
     }
-    let entry = LogEntry {
-        server: server.to_string(),
-        index: log_index,
-        signed_at_round,
-        commitment_sha256: commitment_sha256.to_string(),
-        prev_hash: log_prev_hash.to_string(),
-    };
-    if entry_hash(&entry)? != claimed_entry {
+    if entry_hash(entry)? != claimed_entry {
         return Err(field(
             "receipt.log_entry_hash",
             "does not match recomputed entry hash",
@@ -154,7 +144,7 @@ pub fn verify_snapshot(
     }
     let key = VerifyingKey::from_bytes(public_key)
         .map_err(|error| field("receipt.log_head_signature", error.to_string()))?;
-    let message = head_message(server, head.len, &claimed_head)?;
+    let message = head_message(&entry.server, head.len, &claimed_head)?;
     let signature = Signature::from_bytes(&signature_bytes);
     key.verify_strict(&message, &signature)
         .map_err(|error| field("receipt.log_head_signature", error.to_string()))

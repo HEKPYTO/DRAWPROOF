@@ -40,6 +40,23 @@ fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
 }
 
+fn logged_receipt(
+    c: &Commitment,
+    key: &SigningKey,
+    server: &str,
+    round: u64,
+) -> drawproof_lib::Result<receipt::Receipt> {
+    let genesis = log::genesis_hash(server, &key.verifying_key().to_bytes())?;
+    let entry = log_entry(
+        server,
+        0,
+        round,
+        &hex::encode(c.sha256()?),
+        hex::encode(genesis),
+    );
+    receipt::sign(c, key, server, round, &entry)
+}
+
 fn fixed_commitment() -> Commitment {
     Commitment::new(hex32(ROOT), 10, 5, 100, hex32(NONCE))
 }
@@ -48,7 +65,7 @@ fn working_bundle() -> bundle::Bundle {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
     bundle::build(&m, &c, &b, vec![r], 1).unwrap()
 }
 
@@ -209,7 +226,7 @@ fn beacon_rejects_tampered_signature() {
 #[test]
 fn receipt_roundtrip_and_tamper() {
     let c = fixed_commitment();
-    let r = receipt::sign(&c, &signing_key(), "server-a", 99).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", 99).unwrap();
     receipt::verify(&c, &r).unwrap();
     let mut wrong_server = r.clone();
     wrong_server.server = "server-b".to_string();
@@ -222,7 +239,7 @@ fn receipt_roundtrip_and_tamper() {
 #[test]
 fn receipt_rejects_wrong_commitment() {
     let c = fixed_commitment();
-    let r = receipt::sign(&c, &signing_key(), "server-a", 99).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", 99).unwrap();
     let mut other = c.clone();
     other.nonce = "11".repeat(32);
     let err = receipt::verify(&other, &r).unwrap_err().to_string();
@@ -273,14 +290,32 @@ fn bundle_rejects_each_tampered_field() {
         ("receipt.signature", |v| {
             v["receipts"][0]["signature"] = json!("00")
         }),
-        ("receipt.signature", |v| {
+        ("receipt.log_entry_hash", |v| {
             v["receipts"][0]["signed_at_round"] = json!(BEACON_ROUND)
         }),
-        ("receipt.signature", |v| {
+        ("receipt.log_entry_hash", |v| {
             v["receipts"][0]["server"] = json!("server-b")
         }),
         ("receipt.commitment_sha256", |v| {
             v["receipts"][0]["commitment_sha256"] = json!("00")
+        }),
+        ("receipt.log_head_len", |v| {
+            v["receipts"][0]["log_index"] = json!(9)
+        }),
+        ("receipt.log_entry_hash", |v| {
+            v["receipts"][0]["log_prev_hash"] = json!("00".repeat(32))
+        }),
+        ("receipt.log_entry_hash", |v| {
+            v["receipts"][0]["log_entry_hash"] = json!("00".repeat(32))
+        }),
+        ("receipt.log_head_len", |v| {
+            v["receipts"][0]["log_head_len"] = json!(9)
+        }),
+        ("receipt.log_head_hash", |v| {
+            v["receipts"][0]["log_head_hash"] = json!("00".repeat(32))
+        }),
+        ("receipt.log_head_signature", |v| {
+            v["receipts"][0]["log_head_signature"] = json!("00".repeat(64))
         }),
         ("sample.index", |v| v["sample"][0]["index"] = json!(9)),
         ("sample.proof", |v| {
@@ -302,7 +337,7 @@ fn report_escapes_server_name() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(
+    let r = logged_receipt(
         &c,
         &signing_key(),
         "<script>alert(1)</script>",
@@ -365,8 +400,8 @@ fn bundle_rejects_duplicate_receipt_keys() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let first = receipt::sign(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
-    let second = receipt::sign(&c, &signing_key(), "server-b", BEACON_ROUND - 1).unwrap();
+    let first = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let second = logged_receipt(&c, &signing_key(), "server-b", BEACON_ROUND - 1).unwrap();
     let err = bundle::build(&m, &c, &b, vec![first, second], 1)
         .unwrap_err()
         .to_string();
@@ -378,7 +413,7 @@ fn single_item_bundle_verifies() {
     let m = manifest(1);
     let c = Commitment::new(m.root, 1, 1, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
     let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
     let verified = bundle::verify(&built).unwrap();
     assert_eq!(verified.sample_count, 1);
@@ -413,7 +448,7 @@ fn late_receipt_is_not_timely() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(&c, &signing_key(), "server-a", BEACON_ROUND).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND).unwrap();
     let err = bundle::build(&m, &c, &b, vec![r], 1)
         .unwrap_err()
         .to_string();
@@ -425,7 +460,7 @@ fn receipt_before_commitment_round_is_not_timely() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(&c, &signing_key(), "server-a", REGISTRATION_ROUND - 1).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", REGISTRATION_ROUND - 1).unwrap();
     let err = bundle::build(&m, &c, &b, vec![r], 1)
         .unwrap_err()
         .to_string();
@@ -437,7 +472,7 @@ fn receipt_at_commitment_round_is_timely() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let r = receipt::sign(&c, &signing_key(), "server-a", REGISTRATION_ROUND).unwrap();
+    let r = logged_receipt(&c, &signing_key(), "server-a", REGISTRATION_ROUND).unwrap();
     let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
     let verified = bundle::verify(&built).unwrap();
     assert_eq!(verified.timely_receipts, 1);
@@ -447,7 +482,7 @@ fn receipt_at_commitment_round_is_timely() {
 #[test]
 fn verify_rejects_receipt_before_commitment_round() {
     let mut b = working_bundle();
-    let r = receipt::sign(
+    let r = logged_receipt(
         &b.commitment.clone(),
         &signing_key(),
         "server-a",
@@ -464,9 +499,9 @@ fn policy_ignores_non_allowlisted_receipts() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
     let b = verified_beacon();
-    let first = receipt::sign(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let first = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
     let second_key = SigningKey::from_bytes(&[8u8; 32]);
-    let second = receipt::sign(&c, &second_key, "server-b", BEACON_ROUND - 1).unwrap();
+    let second = logged_receipt(&c, &second_key, "server-b", BEACON_ROUND - 1).unwrap();
     let built = bundle::build(&m, &c, &b, vec![first, second], 1).unwrap();
     let allowed = signing_key().verifying_key().to_bytes();
     let verified = bundle::verify_with_policy(&built, &[allowed], Some(1)).unwrap();
@@ -602,4 +637,114 @@ fn audit_rejects_index_gap() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("index"), "{err}");
+}
+
+#[test]
+fn receipt_v2_golden() {
+    let c = fixed_commitment();
+    let key = signing_key();
+    let r = logged_receipt(&c, &key, "server-a", 99).unwrap();
+    receipt::verify(&c, &r).unwrap();
+    assert_eq!(r.log_index, 0);
+    assert_eq!(r.log_head_len, 1);
+    assert_eq!(r.log_head_hash, r.log_entry_hash);
+    assert_eq!(
+        r.log_prev_hash,
+        "faee77540d09a1eaedb7ed6f779c7a1724e69f4ee1eee60d31c5ff11efaa8fa9"
+    );
+    assert_eq!(
+        r.log_entry_hash,
+        "d9facded73b259470dc284f4248297b7f9970abdffd6798716beb6da2cfaebf3"
+    );
+    assert_eq!(
+        r.log_head_signature,
+        "e56f10ff21cf5548a12484e7aab9d2a9fb9606482283d698b0ea2b6b9326f96b43689b485928716135784821860d099a5ca4f2620f5ac9743dc026732bffff0c"
+    );
+    assert_eq!(
+        r.signature,
+        "58ea087dfe8015faf1defadbfcf1e9fe8287a45cda76c0c32b089d8ca7af269146579b7d3bd3e6ce890c46a8e37bd80b022a0554127ef43498bc230f71400a05"
+    );
+    let entry = log_entry(
+        "server-a",
+        r.log_index,
+        99,
+        &r.commitment_sha256,
+        r.log_prev_hash.clone(),
+    );
+    let canonical = String::from_utf8(c.canonical_bytes().unwrap()).unwrap();
+    let expected = format!(
+        "drawproof/v2/receipt\nserver=server-a\nsigned_at_round=99\nlog_index=0\nlog_prev_hash={}\nlog_entry_hash={}\n{canonical}",
+        r.log_prev_hash, r.log_entry_hash
+    );
+    assert_eq!(
+        receipt::message(&c, "server-a", 99, &entry).unwrap(),
+        expected.into_bytes()
+    );
+}
+
+#[test]
+fn bundle_v1_rejected() {
+    let b = working_bundle();
+    assert_eq!(b.version, "drawproof/v2");
+    let err = tampered(&b, |v| v["version"] = json!("drawproof/v1"));
+    assert!(err.contains("bundle.version"), "{err}");
+    let mut v = serde_json::to_value(&b).unwrap();
+    for field in [
+        "log_index",
+        "log_prev_hash",
+        "log_entry_hash",
+        "log_head_len",
+        "log_head_hash",
+        "log_head_signature",
+    ] {
+        v["receipts"][0].as_object_mut().unwrap().remove(field);
+    }
+    assert!(serde_json::from_value::<bundle::Bundle>(v).is_err());
+}
+
+#[test]
+fn tampered_log_fields_rejected() {
+    let c = fixed_commitment();
+    let key = signing_key();
+    let r = logged_receipt(&c, &key, "server-a", 99).unwrap();
+    let mut wrong_index = r.clone();
+    wrong_index.log_index = 7;
+    assert!(
+        receipt::verify(&c, &wrong_index)
+            .unwrap_err()
+            .to_string()
+            .contains("receipt.log_head_len")
+    );
+    let mut wrong_head_len = r.clone();
+    wrong_head_len.log_head_len = 2;
+    assert!(
+        receipt::verify(&c, &wrong_head_len)
+            .unwrap_err()
+            .to_string()
+            .contains("receipt.log_head_len")
+    );
+    let mut forked = r.clone();
+    let other = SigningKey::from_bytes(&[8u8; 32]);
+    let entry_bytes = hex32(&r.log_entry_hash);
+    let head = log::sign_head(&other, "server-a", 1, &entry_bytes).unwrap();
+    forked.log_head_signature = head.signature;
+    assert!(
+        receipt::verify(&c, &forked)
+            .unwrap_err()
+            .to_string()
+            .contains("receipt.log_head_signature")
+    );
+}
+
+#[test]
+fn build_refuses_bad_log_snapshot() {
+    let m = manifest(10);
+    let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+    let b = verified_beacon();
+    let mut r = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    r.log_head_hash = "00".repeat(32);
+    let err = bundle::build(&m, &c, &b, vec![r], 1)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("receipt.log_head_hash"), "{err}");
 }

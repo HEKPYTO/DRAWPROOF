@@ -1,10 +1,13 @@
-use std::path::PathBuf;
-use std::time::Duration;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use drawproof_lib::commitment::Commitment;
 use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
+use drawproof_lib::log::{self, LogEntry, LogHead};
 use drawproof_lib::{beacon, keyfile, receipt};
 
 #[derive(Parser)]
@@ -21,6 +24,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Sign(Sign),
+    Audit(Audit),
 }
 
 #[derive(clap::Args)]
@@ -34,7 +38,19 @@ struct Sign {
     #[arg(long, default_value_t = 120)]
     timeout: u64,
     #[arg(long)]
+    log: PathBuf,
+    #[arg(long)]
     out: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct Audit {
+    #[arg(long)]
+    key: PathBuf,
+    #[arg(long)]
+    log: PathBuf,
+    #[arg(long)]
+    head: Option<PathBuf>,
 }
 
 fn main() {
@@ -47,7 +63,109 @@ fn main() {
 fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Sign(args) => sign(args),
+        Command::Audit(args) => audit(args),
     }
+}
+
+struct LogLock {
+    path: PathBuf,
+}
+
+impl Drop for LogLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
+fn acquire_lock(log_path: &Path) -> Result<LogLock> {
+    let lock_path = PathBuf::from(format!("{}.lock", log_path.display()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::create_dir(&lock_path) {
+            Ok(()) => return Ok(LogLock { path: lock_path }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if Instant::now() >= deadline {
+                    bail!(
+                        "log.lock: timed out waiting for {}; remove a stale lock only when no signer is running",
+                        lock_path.display()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("log.lock: cannot create {}", lock_path.display()));
+            }
+        }
+    }
+}
+
+fn read_entries(
+    log_path: &Path,
+    server: &str,
+    public_key: &[u8; 32],
+    allow_missing: bool,
+) -> Result<Vec<LogEntry>> {
+    if !log_path.exists() {
+        if allow_missing {
+            return Ok(Vec::new());
+        }
+        bail!("log: {} not found", log_path.display());
+    }
+    let bytes =
+        fs::read(log_path).with_context(|| format!("log: cannot read {}", log_path.display()))?;
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.last() != Some(&b'\n') {
+        bail!(
+            "log: partial last line in {}; truncate to the last good line and re-audit before resuming",
+            log_path.display()
+        );
+    }
+    let text = String::from_utf8(bytes).context("log: invalid utf8")?;
+    let mut entries = Vec::new();
+    for (position, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            bail!("log: blank line {} in {}", position + 1, log_path.display());
+        }
+        let entry: LogEntry = serde_json::from_str(line)
+            .with_context(|| format!("log: line {} is not a valid entry", position + 1))?;
+        entries.push(entry);
+    }
+    log::audit(&entries, server, public_key, None)
+        .map_err(|error| anyhow::anyhow!("log: {error}"))?;
+    Ok(entries)
+}
+
+fn append_entry(log_path: &Path, entry: &LogEntry) -> Result<()> {
+    let mut data = serde_json::to_vec(entry)?;
+    data.push(b'\n');
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(log_path)
+        .with_context(|| format!("log: cannot open {}", log_path.display()))?;
+    file.write_all(&data)
+        .with_context(|| format!("log: cannot append to {}", log_path.display()))?;
+    file.sync_all()
+        .with_context(|| format!("log: cannot sync {}", log_path.display()))?;
+    #[cfg(unix)]
+    {
+        let parent = log_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty());
+        let dir = parent.unwrap_or_else(|| Path::new("."));
+        File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .with_context(|| format!("log: cannot sync directory {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 fn sign(args: Sign) -> Result<()> {
@@ -80,11 +198,62 @@ fn sign(args: Sign) -> Result<()> {
             "commitment.round: selection round {selection} is already available; refuse to sign late"
         );
     }
-    let receipt = receipt::sign(&commitment, &key, &name, latest.round())?;
-    std::fs::write(&args.out, serde_json::to_vec_pretty(&receipt)?)?;
+    let public_key = key.verifying_key().to_bytes();
+    let commitment_sha256 = hex::encode(commitment.sha256()?);
+    let _lock = acquire_lock(&args.log)?;
+    let entries = read_entries(&args.log, &name, &public_key, true)?;
+    let entry = match entries
+        .iter()
+        .find(|entry| entry.commitment_sha256 == commitment_sha256)
+    {
+        Some(existing) => existing.clone(),
+        None => {
+            let prev_hash = match entries.last() {
+                Some(last) => hex::encode(log::entry_hash(last)?),
+                None => hex::encode(log::genesis_hash(&name, &public_key)?),
+            };
+            let entry = LogEntry {
+                server: name.clone(),
+                index: entries.len() as u64,
+                signed_at_round: latest.round(),
+                commitment_sha256: commitment_sha256.clone(),
+                prev_hash,
+            };
+            append_entry(&args.log, &entry)?;
+            entry
+        }
+    };
+    let receipt = receipt::sign(&commitment, &key, &name, entry.signed_at_round, &entry)?;
+    std::fs::write(&args.out, serde_json::to_vec_pretty(&receipt)?)
+        .with_context(|| format!("receipt: cannot write {}", args.out.display()))?;
     println!("receipt: {}", args.out.display());
     println!("server: {name}");
-    println!("signed at round: {}", latest.round());
+    println!("signed at round: {}", entry.signed_at_round);
     println!("selection round: {selection}");
+    Ok(())
+}
+
+fn audit(args: Audit) -> Result<()> {
+    let (name, key) = keyfile::load(&args.key)?;
+    let public_key = key.verifying_key().to_bytes();
+    let entries = read_entries(&args.log, &name, &public_key, false)?;
+    let head = match &args.head {
+        Some(path) => {
+            let bytes = fs::read(path)
+                .with_context(|| format!("log head: cannot read {}", path.display()))?;
+            let head: LogHead = serde_json::from_slice(&bytes).context("log head: invalid JSON")?;
+            Some(head)
+        }
+        None => None,
+    };
+    log::audit(&entries, &name, &public_key, head.as_ref())
+        .map_err(|error| anyhow::anyhow!("log: {error}"))?;
+    let head_hash = match entries.last() {
+        Some(last) => hex::encode(log::entry_hash(last)?),
+        None => hex::encode(log::genesis_hash(&name, &public_key)?),
+    };
+    println!("log: {} entries", entries.len());
+    println!("head len: {}", entries.len());
+    println!("head hash: {head_hash}");
     Ok(())
 }

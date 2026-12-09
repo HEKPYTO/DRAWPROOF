@@ -116,7 +116,9 @@ fn independent_signers_roundtrip() {
     let server = PathBuf::from(env!("CARGO_BIN_EXE_drawproof")).with_file_name("drawproof-server");
     let receipt_a = dir.path().join("receipt-a.json");
     let receipt_b = dir.path().join("receipt-b.json");
-    for (key, out) in [(&key_a, &receipt_a), (&key_b, &receipt_b)] {
+    let log_a = dir.path().join("signer-a.log");
+    let log_b = dir.path().join("signer-b.log");
+    for (key, out, signer_log) in [(&key_a, &receipt_a, &log_a), (&key_b, &receipt_b, &log_b)] {
         Command::new(&server)
             .args([
                 "sign",
@@ -128,11 +130,26 @@ fn independent_signers_roundtrip() {
                 &url,
                 "--timeout",
                 "10",
+                "--log",
+                signer_log.to_str().unwrap(),
                 "--out",
                 out.to_str().unwrap(),
             ])
             .assert()
             .success();
+    }
+    for (key, signer_log) in [(&key_a, &log_a), (&key_b, &log_b)] {
+        Command::new(&server)
+            .args([
+                "audit",
+                "--key",
+                key.to_str().unwrap(),
+                "--log",
+                signer_log.to_str().unwrap(),
+            ])
+            .assert()
+            .success()
+            .stdout(contains("log: 1 entries"));
     }
     gate.store(true, Ordering::Relaxed);
     let bundle = dir.path().join("multi.json");

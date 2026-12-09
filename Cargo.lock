@@ -523,6 +523,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "drawproof-lib",
+ "hex",
  "predicates",
  "serde_json",
  "tempfile",
