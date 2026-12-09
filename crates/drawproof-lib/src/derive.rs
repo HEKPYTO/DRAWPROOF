@@ -39,7 +39,7 @@ pub fn indices(randomness: &[u8; 32], root: &[u8; 32], n: u64, k: u64) -> Result
     let limit = ((1u128 << 64) / n as u128) * n as u128;
     let mut out = Vec::with_capacity(count);
     let mut seen = if n <= (1 << 27) && (count as u128) * 16 >= n as u128 {
-        Seen::Bits(vec![0u64; ((n + 63) / 64) as usize])
+        Seen::Bits(vec![0u64; n.div_ceil(64) as usize])
     } else {
         Seen::Set(HashSet::with_capacity(count))
     };

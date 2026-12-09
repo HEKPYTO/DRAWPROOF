@@ -339,7 +339,7 @@ fn manifest_malformed_is_rejected_never_panics() {
         ),
         (
             "sha-null",
-            format!(r#"{{"id":"a","sha256":null}}"#).into_bytes(),
+            r#"{"id":"a","sha256":null}"#.to_string().into_bytes(),
         ),
         (
             "trailing-comma",
@@ -434,10 +434,12 @@ fn manifest_malformed_is_rejected_never_panics() {
     }
 }
 
+type AcceptedCase<'a> = (&'a str, String, Vec<(String, String)>);
+
 #[test]
 fn manifest_fastpath_and_fallback_agree() {
     let h = "ab".repeat(32);
-    let accepted: Vec<(&str, String, Vec<(String, String)>)> = vec![
+    let accepted: Vec<AcceptedCase<'_>> = vec![
         (
             "canonical",
             manifest_line("a", &h),
