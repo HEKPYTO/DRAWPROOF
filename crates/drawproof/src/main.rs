@@ -140,17 +140,27 @@ fn parse_signers(values: &[String]) -> Result<Vec<[u8; 32]>> {
         .collect()
 }
 
+enum CheckedBundle {
+    Policy(bundle::VerifiedBundle),
+    Unpinned(bundle::UnpinnedBundle),
+}
+
 fn verify_bundle(
     path: &std::path::Path,
     signers: &[String],
     required: Option<u64>,
-) -> Result<bundle::VerifiedBundle> {
+) -> Result<CheckedBundle> {
     let signers = parse_signers(signers)?;
     if required.is_some() && signers.is_empty() {
         bail!("policy.required: --required needs at least one --signer");
     }
     let bundle = bundle::Bundle::load(path)?;
-    Ok(bundle::verify_with_policy(&bundle, &signers, required)?)
+    if signers.is_empty() {
+        return Ok(CheckedBundle::Unpinned(bundle::verify_unpinned(&bundle)?));
+    }
+    Ok(CheckedBundle::Policy(bundle::verify(
+        &bundle, &signers, required,
+    )?))
 }
 
 fn keygen(args: Keygen) -> Result<()> {
@@ -270,7 +280,7 @@ fn draw(args: Draw) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("commitment.round: overflow"))?;
     let beacon = beacon::wait_for_round(&args.beacon_url, selection, timeout)?;
     let built = bundle::build(&manifest, &commitment, &beacon, receipts, args.required)?;
-    let verified = bundle::verify(&built)?;
+    let verified = bundle::verify_unpinned(&built)?;
     built.save(&args.out)?;
     println!("bundle: {}", args.out.display());
     println!("root: {}", verified.commitment.root);
@@ -284,57 +294,83 @@ fn draw(args: Draw) -> Result<()> {
 }
 
 fn verify(args: Verify) -> Result<u8> {
-    let verified = verify_bundle(&args.bundle, &args.signers, args.required)?;
-    if verified.policy_applied {
-        println!("bundle is valid under the supplied signer policy");
-    } else {
-        println!("bundle is internally consistent; no signer policy supplied");
+    let checked = verify_bundle(&args.bundle, &args.signers, args.required)?;
+    match &checked {
+        CheckedBundle::Policy(_) => println!("bundle is valid under the supplied signer policy"),
+        CheckedBundle::Unpinned(_) => {
+            println!("bundle is internally consistent; no signer policy supplied")
+        }
     }
-    println!("chain: {}", verified.chain);
-    println!("commitment: {}", verified.commitment_sha256);
-    println!(
-        "dataset: {} items, sample: {}",
-        verified.commitment.n, verified.sample_count
-    );
-    println!("beacon round: {}", verified.beacon_round);
-    println!(
-        "receipts: {} timely, {} present, {} required",
-        verified.timely_receipts, verified.receipts_present, verified.required
-    );
-    if verified.policy_applied {
-        println!(
-            "signer policy: {} of {} allowlisted signers",
-            verified.required, verified.policy_signers
-        );
-        return Ok(0);
+    let (chain, commitment_sha256, n, sample_count, beacon_round, timely, present, required) =
+        match &checked {
+            CheckedBundle::Policy(verified) => (
+                &verified.chain,
+                &verified.commitment_sha256,
+                verified.commitment.n,
+                verified.sample_count,
+                verified.beacon_round,
+                verified.timely_receipts,
+                verified.receipts_present,
+                verified.required,
+            ),
+            CheckedBundle::Unpinned(verified) => (
+                &verified.chain,
+                &verified.commitment_sha256,
+                verified.commitment.n,
+                verified.sample_count,
+                verified.beacon_round,
+                verified.timely_receipts,
+                verified.receipts_present,
+                verified.required,
+            ),
+        };
+    println!("chain: {chain}");
+    println!("commitment: {commitment_sha256}");
+    println!("dataset: {n} items, sample: {sample_count}");
+    println!("beacon round: {beacon_round}");
+    println!("receipts: {timely} timely, {present} present, {required} required");
+    match &checked {
+        CheckedBundle::Policy(verified) => {
+            println!(
+                "signer policy: {} of {} allowlisted signers",
+                verified.required, verified.policy_signers
+            );
+            Ok(0)
+        }
+        CheckedBundle::Unpinned(_) => {
+            println!("signer policy: not supplied");
+            if args.allow_unpinned {
+                println!("warning: local-only check; not independent evidence");
+                return Ok(0);
+            }
+            eprintln!(
+                "error: policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only check"
+            );
+            Ok(3)
+        }
     }
-    println!("signer policy: not supplied");
-    if args.allow_unpinned {
-        println!("warning: local-only check; not independent evidence");
-        return Ok(0);
-    }
-    eprintln!(
-        "error: policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only check"
-    );
-    Ok(3)
 }
 
 fn report(args: Report) -> Result<u8> {
-    let verified = verify_bundle(&args.bundle, &args.signers, args.required)?;
-    if !verified.policy_applied && !args.allow_unpinned {
-        eprintln!(
-            "error: policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only report"
-        );
-        return Ok(3);
-    }
-    std::fs::write(&args.out, report::html(&verified))?;
-    if verified.policy_applied {
-        println!("report: {}", args.out.display());
-    } else {
-        println!(
-            "report: {} (local-only; no signer policy supplied)",
-            args.out.display()
-        );
+    let checked = verify_bundle(&args.bundle, &args.signers, args.required)?;
+    match &checked {
+        CheckedBundle::Policy(verified) => {
+            std::fs::write(&args.out, report::html(verified))?;
+            println!("report: {}", args.out.display());
+        }
+        CheckedBundle::Unpinned(unpinned) => {
+            if !args.allow_unpinned {
+                eprintln!(
+                    "error: policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only report"
+                );
+                return Ok(3);
+            }
+            std::fs::write(&args.out, report::html_unpinned(unpinned))?;
+            println!(
+                "report: {} (local-only; no signer policy supplied)",
+                args.out.display()
+            );
+        }
     }
     Ok(0)
 }

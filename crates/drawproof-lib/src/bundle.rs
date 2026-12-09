@@ -68,8 +68,37 @@ pub struct VerifiedBundle {
     pub sample_count: u64,
     pub sample: Vec<SampleItem>,
     pub receipts: Vec<VerifiedReceipt>,
-    pub policy_applied: bool,
     pub policy_signers: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnpinnedBundle {
+    pub chain: String,
+    pub commitment: Commitment,
+    pub commitment_sha256: String,
+    pub beacon_round: u64,
+    pub randomness: String,
+    pub required: u64,
+    pub receipts_present: u64,
+    pub timely_receipts: u64,
+    pub sample_count: u64,
+    pub sample: Vec<SampleItem>,
+    pub receipts: Vec<VerifiedReceipt>,
+}
+
+struct CheckedBundle {
+    chain: String,
+    commitment: Commitment,
+    commitment_sha256: String,
+    beacon_round: u64,
+    randomness: String,
+    required: u64,
+    receipts_present: u64,
+    timely_receipts: u64,
+    sample_count: u64,
+    sample: Vec<SampleItem>,
+    receipts: Vec<VerifiedReceipt>,
+    policy_signers: Option<u64>,
 }
 
 pub fn build(
@@ -161,15 +190,46 @@ pub fn build(
     })
 }
 
-pub fn verify(bundle: &Bundle) -> Result<VerifiedBundle> {
-    verify_with_policy(bundle, &[], None)
-}
-
-pub fn verify_with_policy(
+pub fn verify(
     bundle: &Bundle,
     signers: &[[u8; 32]],
     required: Option<u64>,
 ) -> Result<VerifiedBundle> {
+    let checked = check(bundle, Some((signers, required)))?;
+    Ok(VerifiedBundle {
+        chain: checked.chain,
+        commitment: checked.commitment,
+        commitment_sha256: checked.commitment_sha256,
+        beacon_round: checked.beacon_round,
+        randomness: checked.randomness,
+        required: checked.required,
+        receipts_present: checked.receipts_present,
+        timely_receipts: checked.timely_receipts,
+        sample_count: checked.sample_count,
+        sample: checked.sample,
+        receipts: checked.receipts,
+        policy_signers: checked.policy_signers.unwrap_or_default(),
+    })
+}
+
+pub fn verify_unpinned(bundle: &Bundle) -> Result<UnpinnedBundle> {
+    let checked = check(bundle, None)?;
+    Ok(UnpinnedBundle {
+        chain: checked.chain,
+        commitment: checked.commitment,
+        commitment_sha256: checked.commitment_sha256,
+        beacon_round: checked.beacon_round,
+        randomness: checked.randomness,
+        required: checked.required,
+        receipts_present: checked.receipts_present,
+        timely_receipts: checked.timely_receipts,
+        sample_count: checked.sample_count,
+        sample: checked.sample,
+        receipts: checked.receipts,
+    })
+}
+
+fn check(bundle: &Bundle, policy: Option<(&[[u8; 32]], Option<u64>)>) -> Result<CheckedBundle> {
     if bundle.version != VERSION {
         return Err(field(
             "bundle.version",
@@ -272,35 +332,30 @@ pub fn verify_with_policy(
     if bundle.required == 0 {
         return Err(field("bundle.required", "must be positive"));
     }
-    let policy_applied = !signers.is_empty();
     let mut allowlist = HashSet::new();
-    for key in signers {
-        if !allowlist.insert(*key) {
-            return Err(field("policy.signer", "contains a duplicate key"));
+    let (policy_signers, required_count, threshold_field) = match policy {
+        Some((signers, required)) => {
+            if signers.is_empty() {
+                return Err(field(
+                    "policy.signer",
+                    "at least one allowlisted signer is required",
+                ));
+            }
+            for key in signers {
+                if !allowlist.insert(*key) {
+                    return Err(field("policy.signer", "contains a duplicate key"));
+                }
+            }
+            let count = required.unwrap_or(signers.len() as u64);
+            if count == 0 || count > signers.len() as u64 {
+                return Err(field(
+                    "policy.required",
+                    format!("need {count} of {} allowlisted signers", signers.len()),
+                ));
+            }
+            (Some(signers.len() as u64), count, "policy.required")
         }
-    }
-    let required_count = if policy_applied {
-        let count = required.unwrap_or(signers.len() as u64);
-        if count == 0 || count > signers.len() as u64 {
-            return Err(field(
-                "policy.required",
-                format!("need {count} of {} allowlisted signers", signers.len()),
-            ));
-        }
-        count
-    } else {
-        if required.is_some() {
-            return Err(field(
-                "policy.required",
-                "requires at least one allowlisted signer",
-            ));
-        }
-        bundle.required
-    };
-    let threshold_field = if policy_applied {
-        "policy.required"
-    } else {
-        "bundle.required"
+        None => (None, bundle.required, "bundle.required"),
     };
     if (bundle.receipts.len() as u64) < required_count {
         return Err(field(
@@ -320,7 +375,7 @@ pub fn verify_with_policy(
         if !keys.insert(public_key) {
             return Err(field("receipt.public_key", "duplicate server key"));
         }
-        let counted = !policy_applied || allowlist.contains(&public_key);
+        let counted = policy.is_none() || allowlist.contains(&public_key);
         let is_timely = counted
             && item.signed_at_round >= bundle.commitment.round
             && item.signed_at_round < bundle.beacon.round;
@@ -338,12 +393,12 @@ pub fn verify_with_policy(
             threshold_field,
             format!(
                 "{timely} timely {}receipts, need {required_count}",
-                if policy_applied { "allowlisted " } else { "" }
+                if policy.is_some() { "allowlisted " } else { "" }
             ),
         ));
     }
     let commitment_sha256 = hex::encode(bundle.commitment.sha256()?);
-    Ok(VerifiedBundle {
+    Ok(CheckedBundle {
         chain: chain.beacon_id().to_string(),
         commitment: bundle.commitment.clone(),
         commitment_sha256,
@@ -355,8 +410,7 @@ pub fn verify_with_policy(
         sample_count: bundle.commitment.k,
         sample: bundle.sample.clone(),
         receipts: verified_receipts,
-        policy_applied,
-        policy_signers: signers.len() as u64,
+        policy_signers,
     })
 }
 

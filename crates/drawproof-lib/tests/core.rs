@@ -73,7 +73,7 @@ fn tampered<F: Fn(&mut Value)>(b: &bundle::Bundle, mutate: F) -> String {
     let mut v = serde_json::to_value(b).unwrap();
     mutate(&mut v);
     let t: bundle::Bundle = serde_json::from_value(v).unwrap();
-    bundle::verify(&t).unwrap_err().to_string()
+    bundle::verify_unpinned(&t).unwrap_err().to_string()
 }
 
 #[test]
@@ -249,7 +249,8 @@ fn receipt_rejects_wrong_commitment() {
 #[test]
 fn bundle_build_and_verify() {
     let b = working_bundle();
-    let verified = bundle::verify(&b).unwrap();
+    let key = signing_key().verifying_key().to_bytes();
+    let verified = bundle::verify(&b, &[key], Some(1)).unwrap();
     assert_eq!(verified.sample_count, 5);
     assert_eq!(verified.receipts_present, 1);
     assert_eq!(verified.timely_receipts, 1);
@@ -345,8 +346,8 @@ fn report_escapes_server_name() {
     )
     .unwrap();
     let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
-    let verified = bundle::verify(&built).unwrap();
-    let html = report::html(&verified);
+    let verified = bundle::verify_unpinned(&built).unwrap();
+    let html = report::html_unpinned(&verified);
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(!html.contains("<script>alert"));
     assert!(html.contains("Internally consistent"));
@@ -415,7 +416,8 @@ fn single_item_bundle_verifies() {
     let b = verified_beacon();
     let r = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
     let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
-    let verified = bundle::verify(&built).unwrap();
+    let key = signing_key().verifying_key().to_bytes();
+    let verified = bundle::verify(&built, &[key], Some(1)).unwrap();
     assert_eq!(verified.sample_count, 1);
     assert!(built.sample[0].proof.is_empty());
 }
@@ -424,8 +426,8 @@ fn single_item_bundle_verifies() {
 fn policy_requires_allowlisted_signers() {
     let b = working_bundle();
     let key = signing_key().verifying_key().to_bytes();
-    let verified = bundle::verify_with_policy(&b, &[key], None).unwrap();
-    assert!(verified.policy_applied);
+    let verified = bundle::verify(&b, &[key], None).unwrap();
+    assert_eq!(verified.policy_signers, 1);
     assert_eq!(verified.required, 1);
     let html = report::html(&verified);
     assert!(html.contains("Verified."));
@@ -433,13 +435,11 @@ fn policy_requires_allowlisted_signers() {
     let other = SigningKey::from_bytes(&[8u8; 32])
         .verifying_key()
         .to_bytes();
-    let err = bundle::verify_with_policy(&b, &[other], Some(1))
+    let err = bundle::verify(&b, &[other], Some(1))
         .unwrap_err()
         .to_string();
     assert!(err.contains("policy.required"), "{err}");
-    let err = bundle::verify_with_policy(&b, &[key], Some(2))
-        .unwrap_err()
-        .to_string();
+    let err = bundle::verify(&b, &[key], Some(2)).unwrap_err().to_string();
     assert!(err.contains("policy.required"), "{err}");
 }
 
@@ -474,7 +474,8 @@ fn receipt_at_commitment_round_is_timely() {
     let b = verified_beacon();
     let r = logged_receipt(&c, &signing_key(), "server-a", REGISTRATION_ROUND).unwrap();
     let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
-    let verified = bundle::verify(&built).unwrap();
+    let key = signing_key().verifying_key().to_bytes();
+    let verified = bundle::verify(&built, &[key], Some(1)).unwrap();
     assert_eq!(verified.timely_receipts, 1);
     assert!(verified.receipts[0].timely);
 }
@@ -490,8 +491,9 @@ fn verify_rejects_receipt_before_commitment_round() {
     )
     .unwrap();
     b.receipts = vec![r];
-    let err = bundle::verify(&b).unwrap_err().to_string();
-    assert!(err.contains("bundle.required"), "{err}");
+    let key = signing_key().verifying_key().to_bytes();
+    let err = bundle::verify(&b, &[key], Some(1)).unwrap_err().to_string();
+    assert!(err.contains("policy.required"), "{err}");
 }
 
 #[test]
@@ -504,7 +506,7 @@ fn policy_ignores_non_allowlisted_receipts() {
     let second = logged_receipt(&c, &second_key, "server-b", BEACON_ROUND - 1).unwrap();
     let built = bundle::build(&m, &c, &b, vec![first, second], 1).unwrap();
     let allowed = signing_key().verifying_key().to_bytes();
-    let verified = bundle::verify_with_policy(&built, &[allowed], Some(1)).unwrap();
+    let verified = bundle::verify(&built, &[allowed], Some(1)).unwrap();
     assert_eq!(verified.timely_receipts, 1);
     assert!(verified.receipts[0].counted);
     assert!(verified.receipts[0].timely);
@@ -784,7 +786,7 @@ fn cherry_pick_all_variants_verify_and_audit_exposes_count() {
         bundles.push(bundle::build(&m, &c, &beacon_proof, vec![r], 1).unwrap());
     }
     for bundle in &bundles {
-        let verified = bundle::verify_with_policy(bundle, &[pubkey], Some(1)).unwrap();
+        let verified = bundle::verify(bundle, &[pubkey], Some(1)).unwrap();
         assert_eq!(verified.timely_receipts, 1);
     }
     let last_hash = log::entry_hash(entries.last().unwrap()).unwrap();
@@ -802,7 +804,8 @@ fn cherry_pick_all_variants_verify_and_audit_exposes_count() {
 #[test]
 fn log_loss_bundle_still_verifies_but_audit_evidence_gone() {
     let b = working_bundle();
-    bundle::verify(&b).unwrap();
+    let key = signing_key().verifying_key().to_bytes();
+    bundle::verify(&b, &[key], Some(1)).unwrap();
     let key = signing_key();
     let receipt = &b.receipts[0];
     let head = log::LogHead {
@@ -831,7 +834,7 @@ fn unallowlisted_log_receipt_not_counted() {
     let other = logged_receipt(&c, &other_key, "server-b", BEACON_ROUND - 1).unwrap();
     let built = bundle::build(&m, &c, &b, vec![allowed, other], 1).unwrap();
     let pubkey = signing_key().verifying_key().to_bytes();
-    let verified = bundle::verify_with_policy(&built, &[pubkey], Some(1)).unwrap();
+    let verified = bundle::verify(&built, &[pubkey], Some(1)).unwrap();
     assert_eq!(verified.timely_receipts, 1);
     assert!(verified.receipts[0].counted && verified.receipts[0].timely);
     assert!(!verified.receipts[1].counted && !verified.receipts[1].timely);
@@ -852,8 +855,17 @@ fn allowlisted_bad_head_rejected_even_when_quorum_met_elsewhere() {
     bad.log_head_signature = head.signature;
     built.receipts.push(bad);
     let pubkey = signing_key().verifying_key().to_bytes();
-    let err = bundle::verify_with_policy(&built, &[pubkey], Some(1))
+    let err = bundle::verify(&built, &[pubkey], Some(1))
         .unwrap_err()
         .to_string();
     assert!(err.contains("receipt.log_head_signature"), "{err}");
+}
+
+#[test]
+fn verify_requires_signer_policy() {
+    let b = working_bundle();
+    let err = bundle::verify(&b, &[], None).unwrap_err().to_string();
+    assert!(err.contains("policy"), "{err}");
+    let err = bundle::verify(&b, &[], Some(1)).unwrap_err().to_string();
+    assert!(err.contains("policy"), "{err}");
 }

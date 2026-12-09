@@ -1,6 +1,50 @@
-use crate::bundle::VerifiedBundle;
+use crate::bundle::{SampleItem, UnpinnedBundle, VerifiedBundle, VerifiedReceipt};
+use crate::commitment::Commitment;
+
+struct View<'a> {
+    commitment: &'a Commitment,
+    commitment_sha256: &'a str,
+    chain: &'a str,
+    beacon_round: u64,
+    randomness: &'a str,
+    required: u64,
+    policy_signers: Option<u64>,
+    timely_receipts: u64,
+    sample: &'a [SampleItem],
+    receipts: &'a [VerifiedReceipt],
+}
 
 pub fn html(verified: &VerifiedBundle) -> String {
+    render(&View {
+        commitment: &verified.commitment,
+        commitment_sha256: &verified.commitment_sha256,
+        chain: &verified.chain,
+        beacon_round: verified.beacon_round,
+        randomness: &verified.randomness,
+        required: verified.required,
+        policy_signers: Some(verified.policy_signers),
+        timely_receipts: verified.timely_receipts,
+        sample: &verified.sample,
+        receipts: &verified.receipts,
+    })
+}
+
+pub fn html_unpinned(unpinned: &UnpinnedBundle) -> String {
+    render(&View {
+        commitment: &unpinned.commitment,
+        commitment_sha256: &unpinned.commitment_sha256,
+        chain: &unpinned.chain,
+        beacon_round: unpinned.beacon_round,
+        randomness: &unpinned.randomness,
+        required: unpinned.required,
+        policy_signers: None,
+        timely_receipts: unpinned.timely_receipts,
+        sample: &unpinned.sample,
+        receipts: &unpinned.receipts,
+    })
+}
+
+fn render(view: &View) -> String {
     let mut out = String::new();
     out.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>DrawProof receipt</title><style>");
     out.push_str("body{font-family:system-ui,sans-serif;max-width:72rem;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#111}");
@@ -8,43 +52,35 @@ pub fn html(verified: &VerifiedBundle) -> String {
     out.push_str("code{overflow-wrap:anywhere}.ok{color:#0a6b2a}.muted{color:#555}");
     out.push_str("</style></head><body>");
     out.push_str("<h1>DrawProof receipt</h1>");
-    if verified.policy_applied {
+    if view.policy_signers.is_some() {
         out.push_str("<p class=\"ok\"><strong>Verified.</strong> The sample is the deterministic output of the pinned beacon round over the committed dataset, and the supplied signer policy was met.</p>");
     } else {
         out.push_str("<p class=\"ok\"><strong>Internally consistent.</strong> No signer policy was supplied; receipts may be self-signed and are not independent evidence.</p>");
     }
     out.push_str("<h2>Commitment</h2><table><tbody>");
-    row(&mut out, "Dataset root", &verified.commitment.root);
-    row(&mut out, "Item count", &verified.commitment.n.to_string());
-    row(&mut out, "Sample size", &verified.commitment.k.to_string());
+    row(&mut out, "Dataset root", &view.commitment.root);
+    row(&mut out, "Item count", &view.commitment.n.to_string());
+    row(&mut out, "Sample size", &view.commitment.k.to_string());
     row(
         &mut out,
         "Registration round",
-        &verified.commitment.round.to_string(),
+        &view.commitment.round.to_string(),
     );
-    row(&mut out, "Nonce", &verified.commitment.nonce);
-    row(&mut out, "Commitment SHA-256", &verified.commitment_sha256);
-    let policy = if verified.policy_applied {
-        format!(
-            "{} of {} allowlisted signers",
-            verified.required, verified.policy_signers
-        )
-    } else {
-        "not supplied".to_string()
+    row(&mut out, "Nonce", &view.commitment.nonce);
+    row(&mut out, "Commitment SHA-256", view.commitment_sha256);
+    let policy = match view.policy_signers {
+        Some(signers) => format!("{} of {} allowlisted signers", view.required, signers),
+        None => "not supplied".to_string(),
     };
     row(&mut out, "Signer policy", &policy);
     out.push_str("</tbody></table>");
     out.push_str("<h2>Public randomness</h2><table><tbody>");
-    row(&mut out, "Network", &verified.chain);
-    row(
-        &mut out,
-        "Selection round",
-        &verified.beacon_round.to_string(),
-    );
-    row(&mut out, "Randomness", &verified.randomness);
+    row(&mut out, "Network", view.chain);
+    row(&mut out, "Selection round", &view.beacon_round.to_string());
+    row(&mut out, "Randomness", view.randomness);
     out.push_str("</tbody></table>");
     out.push_str("<h2>Receipts</h2><table><thead><tr><th>Server</th><th>Public key</th><th>Signed at round</th><th>Counted</th><th>Timely</th></tr></thead><tbody>");
-    for item in &verified.receipts {
+    for item in view.receipts {
         let receipt = &item.receipt;
         out.push_str("<tr>");
         cell(&mut out, &receipt.server);
@@ -57,10 +93,10 @@ pub fn html(verified: &VerifiedBundle) -> String {
     out.push_str("</tbody></table>");
     out.push_str(&format!(
         "<p>{} of {} required receipts were present and timely.</p>",
-        verified.timely_receipts, verified.required
+        view.timely_receipts, view.required
     ));
     out.push_str("<h2>Sample</h2><table><thead><tr><th>Index</th><th>Item id</th><th>Item hash</th></tr></thead><tbody>");
-    for item in &verified.sample {
+    for item in view.sample {
         out.push_str("<tr>");
         cell(&mut out, &item.index.to_string());
         cell(&mut out, &item.item_id);
@@ -71,7 +107,7 @@ pub fn html(verified: &VerifiedBundle) -> String {
     out.push_str("<h2>Assumptions</h2><ul>");
     out.push_str("<li>The drand quicknet threshold holds: fewer than the threshold of beacon nodes colluded.</li>");
     out.push_str("<li>At least one required receipt signer observed the commitment before the selection round and signed honestly.</li>");
-    if verified.policy_applied {
+    if view.policy_signers.is_some() {
         out.push_str("<li>The verifier was given the expected signer keys out of band, and the required threshold was met by allowlisted keys.</li>");
     } else {
         out.push_str("<li>No signer policy was supplied, so the bundle's own required count and public keys are self-declared.</li>");

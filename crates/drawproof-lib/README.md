@@ -105,10 +105,12 @@ Input caps: bundles and manifests 64 MiB; key files, commitments, and receipts
 request.
 
 The bundle's own signer keys and required count are self-declared.
-`bundle::verify_with_policy` takes the expected Ed25519 public keys and an
-optional threshold; when supplied, only allowlisted keys count. Without a
-policy, verification proves internal consistency, not independent signer
-honesty.
+`bundle::verify` takes the expected Ed25519 public keys and an optional
+threshold; at least one key is required, and only allowlisted keys count
+toward the threshold. It returns a `VerifiedBundle` only when the policy is
+met. `bundle::verify_unpinned` checks internal consistency only and returns
+an `UnpinnedBundle`: receipts may be self-signed and are not independent
+evidence.
 
 ## Test
 
