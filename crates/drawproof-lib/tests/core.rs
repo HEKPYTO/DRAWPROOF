@@ -397,6 +397,45 @@ fn capped_reader_rejects_oversized_documents() {
 }
 
 #[test]
+fn scale_100k_load_build_verify_within_budget() {
+    let lines: Vec<String> = (0..100_000)
+        .map(|i| format!(r#"{{"id":"item-{i:03}","sha256":"{:064x}"}}"#, i + 1))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("manifest.jsonl");
+    fs::write(&path, lines.join("\n")).unwrap();
+    let start = std::time::Instant::now();
+    let m = Manifest::load(&path).unwrap();
+    assert_eq!(m.len(), 100_000);
+    let c = Commitment::new(m.root, m.len(), 10, REGISTRATION_ROUND, hex32(NONCE));
+    let receipts: Vec<receipt::Receipt> = [1u8, 2, 3]
+        .iter()
+        .map(|seed| {
+            let key = SigningKey::from_bytes(&[*seed; 32]);
+            let server = format!("server-{seed}");
+            logged_receipt(&c, &key, &server, BEACON_ROUND - 1).unwrap()
+        })
+        .collect();
+    let keys: Vec<[u8; 32]> = [1u8, 2, 3]
+        .iter()
+        .map(|seed| {
+            SigningKey::from_bytes(&[*seed; 32])
+                .verifying_key()
+                .to_bytes()
+        })
+        .collect();
+    let built = bundle::build(&m, &c, &verified_beacon(), receipts, 3).unwrap();
+    let verified = bundle::verify(&built, &keys, Some(3)).unwrap();
+    assert_eq!(verified.sample_count, 10);
+    assert_eq!(verified.receipts_present, 3);
+    assert_eq!(verified.timely_receipts, 3);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(120),
+        "100k load build verify exceeded 120s"
+    );
+}
+
+#[test]
 fn bundle_rejects_duplicate_receipt_keys() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));

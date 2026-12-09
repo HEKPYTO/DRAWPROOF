@@ -74,6 +74,17 @@ the chain and prints the final head length and hash. Audit signs nothing.
   design; retention is the life of the evidence. Signing reads the whole log,
   so holders should present commitments with `--lead-rounds` comfortably in
   the future.
+- Signing cost grows linearly with log length. Each entry is about 228 bytes
+  on disk and adds about 2.5 microseconds of JSON parsing and chain audit in
+  a release build, measured locally at about 25 ms of validation for a
+  10000 entry log. The `audit` command validates twice (once while reading
+  and once for the report) and took about 56 ms median for the same log.
+  Extrapolating the per entry cost, 100000 entries add about 0.25 s of
+  validation to each signing. An operator who expects that volume should
+  rotate to a new signer key and log per signing window (a new key needs a
+  new log, because the genesis hash binds the key) and keep the archived
+  key and log as the evidence for its window. Beacon fetches and the append
+  sync are constant per signing and are not part of the linear term.
 - Publication is operator procedure. Publish log copies or signed heads where
   relying parties and independent observers can collect them. Comparing
   signed heads at the same length from different observers is how a forked
