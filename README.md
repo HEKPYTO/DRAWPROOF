@@ -137,26 +137,23 @@ count caps for entries, sample items, or receipts.
 | Input | Size cap | Derived ceiling |
 |---|---|---|
 | Manifest | 64 MiB | Entries are at least `86 + id length` bytes per line including the newline, except the last line. A 1 byte id gives a theoretical maximum of 771366 entries. With decimal ids `0` to `730650`, 730651 entries fit in 67108781 bytes with no trailing newline on the last line. Longer ids reduce the count by the same formula. |
-| Bundle | 64 MiB | The sample count equals `k` and `k` must not exceed `n`. A valid bundle with `n = k = 56615` and one receipt fits in compact JSON at 67108276 bytes. The pretty format written by `Bundle::save` expands the same bundle to 77964520 bytes, which `Bundle::load` would reject, so the pretty format maximum at `n = k` is 49152 sample items. Receipts share the same cap. A minimal compact receipt is 777 bytes. |
+| Bundle | 64 MiB | The sample count equals `k` and `k` must not exceed `n`. A valid bundle with `n = k = 56615` and one receipt fits in compact JSON at 67108276 bytes. The pretty format written by `Bundle::save` expands the same bundle to 77964520 bytes, over the cap, so saving it is refused and loading such a file would be rejected. The pretty format maximum at `n = k` is 49152 sample items. Receipts share the same cap. A minimal compact receipt is 777 bytes. |
 | Beacon document | 64 KiB | One beacon proof per bundle. |
 | Key, commitment, receipt documents | 4 KiB | One object per file. |
 
 Verification work grows with three quantities: derivation trials (about
 `n * ln(n)` SHA-256 trials when `k = n`), inclusion proof hashes (about
 `k * log2(n)`), and receipt verifications (two Ed25519 verifications per
-receipt). Within the size caps these stay seconds-scale in release builds.
-The largest valid sample bundle measured locally verifies with a median of
-about 0.55 s, and a 10000 receipt bundle verifies with a median of about
-0.80 s, which extrapolates to about 7 s at the receipt count the bundle cap
-admits. A tracked timing test, `scale_100k_load_build_verify_within_budget`
+receipt). The size caps bound each quantity because every sample item,
+proof element, and receipt costs at least the byte counts in the table
+above. A tracked timing test, `scale_100k_load_build_verify_within_budget`
 in `crates/drawproof-lib/tests/core.rs`, loads a 100000 entry manifest,
 builds a bundle with `k = 10` and 3 receipts, and verifies it under a 120 s
-internal bound. On the development machine that test ran in about 1 s in a
-debug build and about 0.1 s in a release build.
+internal bound. That test bound is the tracked scale guarantee.
 
-Keep the serialized bundle at or under 64 MiB. A builder produced bundle
-over the cap is rejected at load time with a `bundle` field error, before
-any verification work runs.
+Keep the serialized bundle at or under 64 MiB. `Bundle::save` refuses to
+write a serialization over the cap and `Bundle::load` rejects larger files,
+both with a `bundle` field error and before any verification work runs.
 
 ## Paper map
 

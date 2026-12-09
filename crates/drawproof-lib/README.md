@@ -107,9 +107,8 @@ request.
 ## Resource ceilings
 
 The size caps in `files` are the enforced ceilings. No separate caps on
-entry count `n`, sample count `k`, or receipt count are enforced, because
-the measured worst cases inside the size caps stay seconds-scale in release
-builds (see below). The count ceilings follow from the caps:
+entry count `n`, sample count `k`, or receipt count are enforced. The count
+ceilings follow from the caps:
 
 - Manifest lines are at least `86 + id length` bytes including the newline
   (the last line needs none), so `n` is at most the 64 MiB cap divided by
@@ -123,29 +122,22 @@ builds (see below). The count ceilings follow from the caps:
   receipts is 680 bytes in compact form with 1 digit numbers.
 - At `n = k` with one receipt, the largest valid compact bundle holds
   56615 sample items in 67108276 bytes. Its pretty serialization is
-  77964520 bytes, over the cap, so `Bundle::save` output at that size would
-  be rejected by `Bundle::load`. The largest pretty bundle at `n = k` holds
-  49152 sample items.
+  77964520 bytes, over the cap, so `Bundle::save` refuses to write it and
+  `Bundle::load` rejects such a file. The largest pretty bundle at `n = k`
+  holds 49152 sample items.
 - Work inside those bounds: derivation to collect `k` distinct indices from
   `n` takes about `n * ln(n)` hash trials at `k = n`; verification adds
   about `k * log2(n)` inclusion hashes and two Ed25519 verifications per
   receipt.
 
-Measured on the development machine in release builds, medians of 5 runs
-under load averages between about 5 and 9: parsing and building Merkle
-levels for 100000 entries took about 29 ms, building a `k = 10`, 3 receipt
-bundle about 1.8 ms, and verifying it about 1.7 ms. Derivation at
-`k = n = 100000` took about 63 ms, and building all 100000 proofs about
-339 ms in a single run. Parsing a cap-sized 730651 entry manifest took
-about 221 ms. Verifying the largest valid compact sample bundle (56615
-items, one receipt) took about 547 ms, and verifying a 10000 receipt bundle
-took about 796 ms, extrapolating linearly to about 7 s at the roughly
-86000 receipts a minimal bundle could hold. The tracked test
-`scale_100k_load_build_verify_within_budget` guards the 100000 entry scale
-with a 120 s bound, which is over 100 times the debug build time observed
-locally (about 1 s). Operators must keep serialized bundles at or under
-64 MiB; `Bundle::load` rejects larger files with a `bundle` field error
-before verification.
+The tracked test `scale_100k_load_build_verify_within_budget` loads a
+100000 entry manifest, builds a bundle with `k = 10` and 3 receipts,
+verifies it, and asserts the elapsed time stays under 120 s. That bound is
+the tracked scale guarantee; this document makes no per-operation time
+claim. Operators must keep serialized bundles at or under 64 MiB.
+`Bundle::save` refuses a serialization over the cap before writing
+anything, and `Bundle::load` rejects larger files, both with a `bundle`
+field error.
 
 The bundle's own signer keys and required count are self-declared.
 `bundle::verify` takes the expected Ed25519 public keys and an optional
