@@ -28,7 +28,8 @@ Independent work. Not affiliated with or endorsed by the authors.
 - Derives indices by rejection sampling over the beacon randomness, with no
   modulo bias.
 - Records Ed25519 receipts and counts only receipts whose declared signing
-  round precedes the selection round.
+  round precedes the selection round. Every receipt in a v2 bundle must also
+  carry a valid snapshot of the signer's append-only hash-chained log.
 - Accepts an external signer policy at verification time: repeatable
   `--signer` public keys and an optional `--required` threshold. Without a
   policy, verification reports internal consistency only.
@@ -66,25 +67,13 @@ Use independent signers when the claim must survive the holder:
 drawproof keygen --name signer-a --out signer-a.key
 drawproof keygen --name signer-b --out signer-b.key
 drawproof commit --manifest examples/manifest.jsonl --k 3 --lead-rounds 10 --out commitment.json
-drawproof-server sign --key signer-a.key --commitment commitment.json --out receipt-a.json
-drawproof-server sign --key signer-b.key --commitment commitment.json --out receipt-b.json
+drawproof-server sign --key signer-a.key --commitment commitment.json --log signer-a.log --out receipt-a.json
+drawproof-server sign --key signer-b.key --commitment commitment.json --log signer-b.log --out receipt-b.json
+drawproof-server audit --key signer-a.key --log signer-a.log
 drawproof draw --manifest examples/manifest.jsonl --k 3 --commitment commitment.json \
   --receipt receipt-a.json --receipt receipt-b.json --required 2 --out bundle.json
 drawproof verify bundle.json --signer <public-key-a> --signer <public-key-b> --required 2
 ```
-
-## Measured results
-
-Release build, macOS arm64, 100 verification runs per row with a supplied
-signer policy, process startup included.
-
-| Dataset items | Sample size | Bundle size | Offline verify (median) |
-|---:|---:|---:|---:|
-| 10 | 3 | 2.7 KB | 4.5 ms |
-| 10,000 | 100 | 120 KB | 6.2 ms |
-
-A live 10,000-item draw took 6.4 s wall time, including the enforced two-round
-wait. Verification made no network requests.
 
 ## Trust model
 
@@ -93,19 +82,48 @@ drand quicknet round over the committed dataset. The security statement assumes:
 
 - Fewer than the threshold of drand quicknet nodes colluded.
 - At least the required number of receipt signers observed the commitment before
-  the selection round was published and signed honestly.
+  the selection round was published, kept their keys secret, and signed honestly,
+  including appending to their log before signing each receipt.
 - The committed dataset is the dataset the holder disclosed.
 - SHA-256 is collision resistant and Ed25519 is unforgeable.
 
 Local signing with `--signer-key` is a demonstration mode, not a trustless
-setup: the holder signs its own receipt. Use independent `drawproof-server`
-signers and supply their public keys to `verify` for the stated guarantee.
+setup: the holder signs its own receipt and synthesises a genesis log entry.
+Use independent `drawproof-server` signers and supply their public keys to
+`verify` for the stated guarantee.
 
-An offline bundle proves that this commitment produced this sample. It does not
-prove that the holder registered no other commitments. Without a public
-registration log, a holder can obtain several timely commitments and disclose
-only the most favourable one. Add a public append-only registration log when
-non-abandonment must be proven.
+For each counted receipt, the named signer key signed a statement that the
+exact commitment existed at the claimed beacon round in the window before the
+selection round, and that the commitment hash was the newest entry of that
+signer's append-only hash-chained log at the signed head length carried in
+the receipt. Offline verification checks that snapshot: entry hash, head
+length, and head signature. It does not check the chain prefix back to
+genesis. An auditor checks the prefix only by inspecting the signer's
+published log from its genesis with `drawproof-server audit`.
+
+The log gives auditability and exposure only. It does not prove that the
+holder registered no other commitments, and no claim of prevention of
+dataset-variant cherry-picking is made. An honest signer logs every variant
+presented to it, and a bundle for each variant still verifies. The holder
+can still disclose only the most favourable variant. What changes is the
+evidence: every variant an honest signer timestamped is listed in that
+signer's log with its round, so an inspected log shows how many commitments
+were timestamped in the window. Log entries are commitment hashes with no
+holder identity, so an auditor sees count and timing, not attribution to a
+holder or a dataset family.
+
+Publication is an operator procedure, not a protocol feature. Each signer
+operator keeps one log per signer key on the signer host, publishes copies
+of the log or its signed heads, and independent observers compare signed
+heads at the same length to detect a forked log. Without that comparison,
+fork detection stays latent. If a log is lost, issued bundles still verify
+offline; the audit evidence is gone. Beacon freshness at signing time keeps
+the relay lag residual described in the paper map; the log records the
+claimed round and does not fix timeliness against a lagging relay.
+
+Bundle format v2 is a hard break. Version 1 bundles and receipts without
+log fields are rejected at parse or verification. There is no migration
+path and no compatibility mode.
 
 DrawProof does not prove that the dataset is complete or true, does not hide
 dataset size or membership, and is not intended for elections, lotteries, or
@@ -121,14 +139,14 @@ subset; "deviation" means a different construction.
 | Paper claim | Section, pages | Code | Status and deviation |
 |---|---|---|---|
 | Signed commitment to salted item hashes; commitment carries n, reveal rate π, mode, beacon. | §3.1, p. 3 | `commitment.rs`, `manifest.rs` | Deviation: no committer signature; Merkle root over sorted `(id, sha256)`; no salts, π, mode, or beacon fields. |
-| Registration with independent servers; server records t_reg, rejects duplicates, applies anchor rule; selection round r = a + 2. | §3.2, p. 4 | `bundle.rs::build`, `receipt.rs` | Partial: signers sign commitments; no server registry, duplicate rejection, t_reg, or anchor rule; only round + 2. |
-| Receipts signed before selection; relying party fixes the required server set. | §3.2, p. 4; §3.4, pp. 4–5; §A.1, p. 8 | `receipt.rs`, `bundle.rs::verify_with_policy`, `--signer` | Partial: Ed25519 receipts and optional allowlist; quick start self-signs; no authenticated server clock. |
+| Registration with independent servers; server records t_reg, rejects duplicates, applies anchor rule; selection round r = a + 2. | §3.2, p. 4 | `bundle.rs::build`, `receipt.rs`, `log.rs`, `drawproof-server` | Partial: each signer appends every handled commitment to a per-signer hash-chained log before signing and dedups exact repeats; no t_reg, anchor rule, or holder identity. |
+| Receipts signed before selection; relying party fixes the required server set. | §3.2, p. 4; §3.4, pp. 4–5; §A.1, p. 8 | `receipt.rs`, `bundle.rs::verify_with_policy`, `--signer` | Partial: Ed25519 receipts carry a signed log head snapshot and an optional allowlist gates counting; quick start self-signs; no authenticated server clock. |
 | Security goals and trust assumptions: beacon threshold, honest required server, no single party. | §2.3–2.4, pp. 2–3 | README trust model, `bundle.rs::verify_with_policy` | Partial: policy is optional; without `--signer` the result is internal consistency only. |
 | Selection: HMAC-SHA256 per-item threshold or batch without replacement; reveal rate π. | §3.3, p. 4; §A.4, p. 9 | `derive.rs::indices` | Deviation: SHA-256 counter rejection over sorted indices; explicit k; no π, mode, HMAC, or batch formula. |
-| Offline verify commitment, receipts, beacon, anchor/t_reg, selection, openings. | §3.4, pp. 4–5; §A.5, p. 9 | `bundle.rs::verify_with_policy`, `beacon.rs::verify`, `merkle.rs::verify_inclusion` | Partial: checks commitment, receipts, BLS beacon, r = a + 2, selection, inclusion; no t_reg, anchor, reveal, or opening checks. |
+| Offline verify commitment, receipts, beacon, anchor/t_reg, selection, openings. | §3.4, pp. 4–5; §A.5, p. 9 | `bundle.rs::verify_with_policy`, `beacon.rs::verify`, `merkle.rs::verify_inclusion`, `log.rs` | Partial: checks commitment, receipts including log snapshots, BLS beacon, r = a + 2, selection, inclusion; chain prefix to genesis is checked only by an auditor against the published log; no t_reg, anchor, reveal, or opening checks. |
 | Detection probability P_batch and P_item. | §4.1, pp. 4–5; §B.6, p. 11 | - | Not implemented: the report shows counts, not detection probability. |
-| Name rule stops repeated commitments; public registration. | §4.2.1, p. 5 | `manifest.rs` | Deviation: duplicate IDs rejected within one manifest only; no cross-commitment name rule or public log. |
-| Server clock trust; required server set. | §B.2, p. 10 | `receipt.rs`, `--signer/--required` | Partial: no timestamp; `signed_at_round` is self-declared; only allowlisted receipt count. |
+| Name rule stops repeated commitments; public registration. | §4.2.1, p. 5 | `manifest.rs`, `log.rs` | Deviation: duplicate IDs rejected within one manifest only; signer log dedups an exact commitment hash only; log publication is an operator procedure with no cross-commitment name rule. |
+| Server clock trust; required server set. | §B.2, p. 10 | `receipt.rs`, `--signer/--required` | Partial: no wall-clock timestamp; `signed_at_round` is the signer recorded beacon round and equals the log entry round; only allowlisted receipts count toward the threshold. |
 | Anchor freshness from relay and local clock; relay lag. | §C.2, p. 11 | `beacon.rs::ensure_fresh`, `wait_for_round` | Partial: default URL checks latest within 4 rounds; no local-clock anchor, relay agreement, or custom-URL freshness. |
 | Beacon is replaceable; other randomness sources. | §C.4, p. 12 | `beacon.rs::chain`, `bundle.rs::verify_with_policy` | Deviation: quicknet only; chain hash and public key pinned. |
 | Privacy/refusal: salted commitments, openings, refusal handling. | §B.3, p. 10; §3.1, p. 3 | `manifest.rs`, bundle | Deviation: hashes only; no salts, openings, or refusal workflow; dataset size and metadata visible. |

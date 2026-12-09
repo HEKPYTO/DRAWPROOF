@@ -24,6 +24,9 @@ drawproof verify bundle.json --signer <public-key-a> --signer <public-key-b> --r
 
 - `--signer` is repeatable and takes a 32-byte Ed25519 public key as hex.
 - `--required` defaults to the number of `--signer` values.
+- Every receipt in a v2 bundle must carry a valid signer log snapshot,
+  whether or not its key counts under the policy. Offline verification
+  checks the snapshot, not the chain prefix back to genesis.
 - Without `--signer`, verification is internal consistency only and exits 3.
 - `--allow-unpinned` accepts that local-only result with exit 0.
 - `report` accepts the same flags and defaults to `report.html`.
@@ -48,8 +51,9 @@ delay is enforced by the protocol and by the verifier.
 ```sh
 cargo install --path ../drawproof-server --locked
 drawproof commit --manifest ../examples/manifest.jsonl --k 3 --lead-rounds 10 --out commitment.json
-drawproof-server sign --key signer-a.key --commitment commitment.json --out receipt-a.json
-drawproof-server sign --key signer-b.key --commitment commitment.json --out receipt-b.json
+drawproof-server sign --key signer-a.key --commitment commitment.json --log signer-a.log --out receipt-a.json
+drawproof-server sign --key signer-b.key --commitment commitment.json --log signer-b.log --out receipt-b.json
+drawproof-server audit --key signer-a.key --log signer-a.log
 drawproof draw --manifest ../examples/manifest.jsonl --k 3 --commitment commitment.json \
   --receipt receipt-a.json --receipt receipt-b.json --required 2 --out bundle.json
 ```
@@ -61,7 +65,8 @@ selection round has been published.
 ## Exit codes
 
 - `0`: success, or a policy-backed valid bundle
-- `1`: operational or verification failure; the message names the failed field
+- `1`: operational or verification failure; the message names the failed field.
+  A v1 bundle, or a receipt missing log fields, fails here.
 - `2`: command line usage error
 - `3`: internally consistent but no signer policy; add `--signer` or `--allow-unpinned`
 
