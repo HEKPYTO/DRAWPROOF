@@ -54,6 +54,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347
+        with:
+          tool: cargo-audit
+      - name: Audit dependencies
+        run: cargo audit
+
   live-beacon:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
