@@ -18,7 +18,7 @@ pub struct Entry {
 pub struct Manifest {
     pub entries: Vec<Entry>,
     pub root: [u8; 32],
-    leaves: Vec<[u8; 32]>,
+    levels: Vec<Vec<[u8; 32]>>,
 }
 
 impl Manifest {
@@ -59,12 +59,17 @@ impl Manifest {
             .iter()
             .map(|(entry, hash)| leaf_hash(&entry.id, hash))
             .collect();
-        let root = merkle::root(&leaves);
+        let levels = merkle::levels(&leaves);
+        let root = levels
+            .last()
+            .and_then(|level| level.first())
+            .copied()
+            .unwrap_or_else(|| merkle::root(&leaves));
         let entries = parsed.into_iter().map(|(entry, _)| entry).collect();
         Ok(Self {
             entries,
             root,
-            leaves,
+            levels,
         })
     }
 
@@ -86,11 +91,11 @@ impl Manifest {
     }
 
     pub fn leaf(&self, index: usize) -> [u8; 32] {
-        self.leaves[index]
+        self.levels[0][index]
     }
 
     pub fn proof(&self, index: usize) -> Vec<[u8; 32]> {
-        merkle::proof(&self.leaves, index)
+        merkle::proof_from_levels(&self.levels, index)
     }
 }
 

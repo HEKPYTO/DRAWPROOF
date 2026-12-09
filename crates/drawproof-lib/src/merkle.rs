@@ -25,6 +25,48 @@ pub fn proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
     out
 }
 
+pub fn levels(leaves: &[[u8; 32]]) -> Vec<Vec<[u8; 32]>> {
+    let mut levels = vec![leaves.to_vec()];
+    while levels.last().is_some_and(|level| level.len() > 1) {
+        let current = levels.last().unwrap();
+        let mut next = Vec::with_capacity(current.len() / 2 + current.len() % 2);
+        let mut index = 0;
+        while index < current.len() {
+            if index + 1 < current.len() {
+                next.push(node_hash(&current[index], &current[index + 1]));
+            } else {
+                next.push(current[index]);
+            }
+            index += 2;
+        }
+        levels.push(next);
+    }
+    levels
+}
+
+pub fn proof_from_levels(levels: &[Vec<[u8; 32]>], index: usize) -> Vec<[u8; 32]> {
+    let Some(first) = levels.first() else {
+        return Vec::new();
+    };
+    if index >= first.len() {
+        return proof(first, index);
+    }
+    let mut out = Vec::new();
+    let mut idx = index;
+    for level in levels.iter().take(levels.len().saturating_sub(1)) {
+        if level.len() <= 1 {
+            break;
+        }
+        if idx % 2 == 1 {
+            out.push(level[idx - 1]);
+        } else if idx + 1 < level.len() {
+            out.push(level[idx + 1]);
+        }
+        idx /= 2;
+    }
+    out
+}
+
 pub fn verify_inclusion(
     leaf: [u8; 32],
     index: u64,
