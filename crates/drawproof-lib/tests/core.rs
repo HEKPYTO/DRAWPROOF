@@ -421,6 +421,45 @@ fn late_receipt_is_not_timely() {
 }
 
 #[test]
+fn receipt_before_commitment_round_is_not_timely() {
+    let m = manifest(10);
+    let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+    let b = verified_beacon();
+    let r = receipt::sign(&c, &signing_key(), "server-a", REGISTRATION_ROUND - 1).unwrap();
+    let err = bundle::build(&m, &c, &b, vec![r], 1)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("bundle.required"), "{err}");
+}
+
+#[test]
+fn receipt_at_commitment_round_is_timely() {
+    let m = manifest(10);
+    let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+    let b = verified_beacon();
+    let r = receipt::sign(&c, &signing_key(), "server-a", REGISTRATION_ROUND).unwrap();
+    let built = bundle::build(&m, &c, &b, vec![r], 1).unwrap();
+    let verified = bundle::verify(&built).unwrap();
+    assert_eq!(verified.timely_receipts, 1);
+    assert!(verified.receipts[0].timely);
+}
+
+#[test]
+fn verify_rejects_receipt_before_commitment_round() {
+    let mut b = working_bundle();
+    let r = receipt::sign(
+        &b.commitment.clone(),
+        &signing_key(),
+        "server-a",
+        REGISTRATION_ROUND - 1,
+    )
+    .unwrap();
+    b.receipts = vec![r];
+    let err = bundle::verify(&b).unwrap_err().to_string();
+    assert!(err.contains("bundle.required"), "{err}");
+}
+
+#[test]
 fn policy_ignores_non_allowlisted_receipts() {
     let m = manifest(10);
     let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));

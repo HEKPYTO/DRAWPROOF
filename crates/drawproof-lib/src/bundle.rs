@@ -117,7 +117,7 @@ pub fn build(
         if !keys.insert(public_key) {
             return Err(field("receipt.public_key", "duplicate server key"));
         }
-        if item.signed_at_round < beacon_proof.round() {
+        if item.signed_at_round >= commitment.round && item.signed_at_round < beacon_proof.round() {
             timely += 1;
         }
     }
@@ -321,7 +321,9 @@ pub fn verify_with_policy(
             return Err(field("receipt.public_key", "duplicate server key"));
         }
         let counted = !policy_applied || allowlist.contains(&public_key);
-        let is_timely = counted && item.signed_at_round < bundle.beacon.round;
+        let is_timely = counted
+            && item.signed_at_round >= bundle.commitment.round
+            && item.signed_at_round < bundle.beacon.round;
         if is_timely {
             timely += 1;
         }
