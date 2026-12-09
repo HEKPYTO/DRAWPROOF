@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use drawproof_lib::{
-    beacon, bundle, commitment::Commitment, derive, files, keyfile, manifest::Manifest, merkle,
-    receipt, report,
+    beacon, bundle, commitment::Commitment, derive, files, keyfile, log, manifest::Manifest,
+    merkle, receipt, report,
 };
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
@@ -476,4 +476,130 @@ fn policy_ignores_non_allowlisted_receipts() {
     assert!(!verified.receipts[1].counted);
     assert!(!verified.receipts[1].timely);
     assert!(report::html(&verified).contains("<td><code>no</code></td>"));
+}
+
+fn log_entry(
+    server: &str,
+    index: u64,
+    round: u64,
+    commitment_sha256: &str,
+    prev_hash: String,
+) -> log::LogEntry {
+    log::LogEntry {
+        server: server.to_string(),
+        index,
+        signed_at_round: round,
+        commitment_sha256: commitment_sha256.to_string(),
+        prev_hash,
+    }
+}
+
+fn golden_chain() -> Vec<log::LogEntry> {
+    let key = signing_key();
+    let genesis = log::genesis_hash("server-a", &key.verifying_key().to_bytes()).unwrap();
+    let hashes = ["11".repeat(32), "22".repeat(32), "33".repeat(32)];
+    let mut chain = Vec::new();
+    let mut prev = hex::encode(genesis);
+    for (i, commitment_sha256) in hashes.iter().enumerate() {
+        let entry = log_entry("server-a", i as u64, 99 + i as u64, commitment_sha256, prev);
+        prev = hex::encode(log::entry_hash(&entry).unwrap());
+        chain.push(entry);
+    }
+    chain
+}
+
+fn golden_head(key: &SigningKey, chain: &[log::LogEntry]) -> log::LogHead {
+    let last = log::entry_hash(chain.last().unwrap()).unwrap();
+    log::sign_head(key, "server-a", chain.len() as u64, &last).unwrap()
+}
+
+#[test]
+fn log_golden() {
+    let genesis = log::genesis_hash("server-a", &[0x11u8; 32]).unwrap();
+    assert_eq!(
+        hex::encode(genesis),
+        "6d1321409cba955a2e871f46b80b2df8d4f0f8164d10546beabe4ba9bc9fc848"
+    );
+    let entry = log_entry(
+        "server-a",
+        0,
+        99,
+        "e596c1a6a894e2e712c401fb9d908da483683d8edc1aa31be4af76ab3774cae0",
+        hex::encode(genesis),
+    );
+    assert_eq!(
+        hex::encode(log::entry_hash(&entry).unwrap()),
+        "7b44df980f327a571d7186f55150f648603b06e4ebdabdfa110d401eb7c22b1c"
+    );
+}
+
+#[test]
+fn audit_accepts_golden_chain() {
+    let key = signing_key();
+    let pubkey = key.verifying_key().to_bytes();
+    let chain = golden_chain();
+    let head = golden_head(&key, &chain);
+    log::audit(&chain, "server-a", &pubkey, Some(&head)).unwrap();
+    let genesis = log::genesis_hash("server-a", &pubkey).unwrap();
+    let empty_head = log::sign_head(&key, "server-a", 0, &genesis).unwrap();
+    log::audit(&[], "server-a", &pubkey, Some(&empty_head)).unwrap();
+    log::audit(&chain, "server-a", &pubkey, None).unwrap();
+}
+
+#[test]
+fn audit_rejects_broken_prev() {
+    let key = signing_key();
+    let chain = {
+        let mut chain = golden_chain();
+        chain[1].prev_hash = "00".repeat(32);
+        chain
+    };
+    let err = log::audit(&chain, "server-a", &key.verifying_key().to_bytes(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("prev_hash"), "{err}");
+}
+
+#[test]
+fn audit_rejects_wrong_genesis_server() {
+    let key = signing_key();
+    let chain = golden_chain();
+    let err = log::audit(&chain, "server-b", &key.verifying_key().to_bytes(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("prev_hash") || err.contains("genesis"),
+        "{err}"
+    );
+}
+
+#[test]
+fn audit_rejects_head_from_other_key() {
+    let key = signing_key();
+    let chain = golden_chain();
+    let other = SigningKey::from_bytes(&[8u8; 32]);
+    let head = golden_head(&other, &chain);
+    let err = log::audit(
+        &chain,
+        "server-a",
+        &key.verifying_key().to_bytes(),
+        Some(&head),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("signature"), "{err}");
+}
+
+#[test]
+fn audit_rejects_index_gap() {
+    let key = signing_key();
+    let chain = {
+        let mut chain = golden_chain();
+        chain.remove(1);
+        chain
+    };
+    let err = log::audit(&chain, "server-a", &key.verifying_key().to_bytes(), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("index"), "{err}");
 }

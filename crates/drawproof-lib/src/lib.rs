@@ -5,6 +5,7 @@ pub mod derive;
 pub mod error;
 pub mod files;
 pub mod keyfile;
+pub mod log;
 pub mod manifest;
 pub mod merkle;
 pub mod receipt;
