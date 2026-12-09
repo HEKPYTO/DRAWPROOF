@@ -54,6 +54,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release-repro:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Build twice and compare sums
+        run: |
+          ./scripts/release-build.sh "${{ github.ref_name }}"
+          cp /tmp/drawproof-release/target/release/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.first"
+          ./scripts/release-build.sh "${{ github.ref_name }}"
+          diff "$RUNNER_TEMP/SHA256SUMS.first" /tmp/drawproof-release/target/release/SHA256SUMS
+
   audit:
     runs-on: ubuntu-latest
     steps:

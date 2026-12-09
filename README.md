@@ -177,9 +177,14 @@ The release artifact is built from the tag at the fixed path
 ./scripts/release-build.sh v0.1.0
 ```
 
-The script prints SHA-256 sums for `drawproof` and `drawproof-server`. Rebuild
-the same tag at that path to reproduce the hashes. See
-[`scripts/README.md`](scripts/README.md).
+The script refuses a dirty tracked tree, runs the test suite in the tagged
+source before building, and writes SHA-256 sums for `drawproof` and
+`drawproof-server` to `SHA256SUMS` beside the binaries (the same lines are
+printed). Set `RELEASE_SIGNING_KEY` to a GPG private key file kept outside
+the repository to also produce `SHA256SUMS.asc`; without it the script
+warns that the release is not signed. Rebuild the same tag at that path to
+reproduce the hashes. The tag CI job builds twice and compares the sums.
+See [`scripts/README.md`](scripts/README.md).
 
 ## Documentation
 
