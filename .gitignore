@@ -17,3 +17,9 @@
 !/scripts/*.sh
 !/.github/**/*.yml
 !/.github/**/*.yaml
+!/fuzz/
+!/fuzz/.gitignore
+!/fuzz/Cargo.toml
+!/fuzz/Cargo.lock
+!/fuzz/fuzz_targets/
+!/fuzz/fuzz_targets/*.rs
