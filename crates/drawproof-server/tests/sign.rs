@@ -93,6 +93,34 @@ fn write_commitment(dir: &std::path::Path, round: u64) -> PathBuf {
 }
 
 #[test]
+fn sign_refuses_when_latest_predates_commitment_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_594);
+    let out = dir.path().join("receipt.json");
+    let url = mock_latest(34_230_592, 2);
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--beacon-url",
+            &url,
+            "--timeout",
+            "10",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(contains("predates commitment round"));
+    assert!(!out.exists());
+}
+
+#[test]
 fn sign_returns_a_bound_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let key = write_key(dir.path());

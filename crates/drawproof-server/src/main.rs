@@ -68,6 +68,13 @@ fn sign(args: Sign) -> Result<()> {
             latest.round()
         );
     }
+    if latest.round() < commitment.round {
+        bail!(
+            "receipt.signed_at_round: latest round {} predates commitment round {}; refuse to sign",
+            latest.round(),
+            commitment.round
+        );
+    }
     if beacon::fetch_round(&args.beacon_url, selection, timeout)?.is_some() {
         bail!(
             "commitment.round: selection round {selection} is already available; refuse to sign late"
