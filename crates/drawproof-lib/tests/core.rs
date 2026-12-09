@@ -869,3 +869,72 @@ fn verify_requires_signer_policy() {
     let err = bundle::verify(&b, &[], Some(1)).unwrap_err().to_string();
     assert!(err.contains("policy"), "{err}");
 }
+
+#[test]
+fn beacon_rejects_remote_http_url() {
+    let err = beacon::fetch_round(
+        "http://10.255.255.1:81",
+        1,
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.url"), "{err}");
+}
+
+#[test]
+fn beacon_rejects_remote_http_latest_url() {
+    let err = beacon::fetch_latest(
+        "http://10.255.255.1:81",
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.url"), "{err}");
+}
+
+#[test]
+fn beacon_rejects_userinfo_url() {
+    let err = beacon::fetch_latest(
+        "https://user:pass@10.255.255.1:81",
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.url"), "{err}");
+    assert!(!err.contains("pass"), "{err}");
+}
+
+#[test]
+fn beacon_rejects_garbage_scheme_url() {
+    let err = beacon::fetch_round(
+        "ftp://127.0.0.1:9",
+        1,
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.url"), "{err}");
+    let err = beacon::fetch_round("10.255.255.1:81", 1, std::time::Duration::from_millis(200))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("beacon.url"), "{err}");
+}
+
+#[test]
+fn beacon_accepts_https_url() {
+    let err = beacon::fetch_round("https://127.0.0.1:1", 1, std::time::Duration::from_secs(2))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("beacon.fetch"), "{err}");
+    assert!(!err.contains("beacon.url"), "{err}");
+}
+
+#[test]
+fn beacon_accepts_loopback_http_url() {
+    let err = beacon::fetch_round("http://127.0.0.1:1", 1, std::time::Duration::from_secs(2))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("beacon.fetch"), "{err}");
+    assert!(!err.contains("beacon.url"), "{err}");
+}

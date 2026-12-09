@@ -44,7 +44,10 @@ drawproof report bundle.json --out report.html --allow-unpinned
 ```
 
 `draw` uses `https://api.drand.sh` and the pinned quicknet chain. The two-round
-delay is enforced by the protocol and by the verifier.
+delay is enforced by the protocol and by the verifier. A custom
+`--beacon-url` must use https, and the fetch follows no redirects and takes
+no proxy from the environment. Plain http is accepted only for a literal
+loopback address, for a local stub.
 
 ## Independent signers
 

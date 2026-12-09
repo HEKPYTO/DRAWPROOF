@@ -42,7 +42,11 @@ must carry a valid log snapshot. The signer also fetches the selection round
 directly and refuses if it already exists. With the default endpoint, the
 latest round must be within four rounds of the local clock. A relay can
 withhold data, but it cannot forge the BLS proof; a custom mirror is the
-operator's trust choice. That relay lag residual is unchanged by the log.
+operator's trust choice. A custom `--beacon-url` must use https. The signer
+follows no redirects and takes no proxy from the environment, so an operator
+behind a proxy gets no proxy routing for beacon fetches. Plain http is
+accepted only for a literal loopback address, for a local stub. That relay
+lag residual is unchanged by the log.
 
 Exit codes: `0` on success, `1` on refusal, corrupt or locked log, or input
 failure, and `2` on a usage error such as a missing `--log`.

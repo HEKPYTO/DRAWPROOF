@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -29,9 +30,8 @@ pub fn parse(bytes: &[u8]) -> Result<Beacon> {
 static VERIFIER: OnceLock<Result<Verifier, String>> = OnceLock::new();
 
 pub fn verify(beacon: &Beacon) -> Result<VerifiedBeacon> {
-    let verifier = VERIFIER.get_or_init(|| {
-        Verifier::new(&chain()).map_err(|error| error.to_string())
-    });
+    let verifier =
+        VERIFIER.get_or_init(|| Verifier::new(&chain()).map_err(|error| error.to_string()));
     let verifier = verifier
         .as_ref()
         .map_err(|error| field("beacon", error.clone()))?;
@@ -59,12 +59,13 @@ pub fn fetch_round(
     if round == 0 {
         return Err(field("beacon.round", "must be positive"));
     }
+    let allow_http = validate_beacon_url(base_url)?;
     let url = format!(
         "{}/{}/public/{round}",
         base_url.trim_end_matches('/'),
         chain().hash()
     );
-    match get(&url, timeout) {
+    match get(&url, timeout, allow_http) {
         Ok(bytes) => Ok(Some(verify_json(&bytes, round)?)),
         Err(FetchError::NotFound) => Ok(None),
         Err(FetchError::Other(error)) => Err(field("beacon.fetch", error)),
@@ -72,12 +73,13 @@ pub fn fetch_round(
 }
 
 pub fn fetch_latest(base_url: &str, timeout: Duration) -> Result<VerifiedBeacon> {
+    let allow_http = validate_beacon_url(base_url)?;
     let url = format!(
         "{}/{}/public/latest",
         base_url.trim_end_matches('/'),
         chain().hash()
     );
-    let bytes = get(&url, timeout).map_err(|error| match error {
+    let bytes = get(&url, timeout, allow_http).map_err(|error| match error {
         FetchError::NotFound => field("beacon.fetch", "latest beacon not found"),
         FetchError::Other(error) => field("beacon.fetch", error),
     })?;
@@ -149,11 +151,47 @@ enum FetchError {
 
 const MAX_BEACON_BYTES: u64 = 64 * 1024;
 
-fn get(url: &str, timeout: Duration) -> std::result::Result<Vec<u8>, FetchError> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+fn validate_beacon_url(base_url: &str) -> Result<bool> {
+    let Some((scheme, rest)) = base_url.trim_end_matches('/').split_once("://") else {
+        return Err(field("beacon.url", "must use https"));
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return Err(field("beacon.url", "must use https"));
+    }
+    if authority.contains('@') {
+        return Err(field("beacon.url", "must not contain credentials"));
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        return Ok(false);
+    }
+    if scheme.eq_ignore_ascii_case("http") && host_is_loopback(authority) {
+        return Ok(true);
+    }
+    Err(field("beacon.url", "must use https"))
+}
+
+fn host_is_loopback(authority: &str) -> bool {
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn agent(timeout: Duration, allow_http: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .https_only(!allow_http)
+        .max_redirects(0)
+        .proxy(None)
         .build()
-        .into();
+        .into()
+}
+
+fn get(url: &str, timeout: Duration, allow_http: bool) -> std::result::Result<Vec<u8>, FetchError> {
+    let agent = agent(timeout, allow_http);
     match agent.get(url).call() {
         Ok(mut response) => response
             .body_mut()
@@ -165,5 +203,26 @@ fn get(url: &str, timeout: Duration) -> std::result::Result<Vec<u8>, FetchError>
             Err(FetchError::NotFound)
         }
         Err(error) => Err(FetchError::Other(format!("{url}: {error}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_disables_redirects_and_env_proxy() {
+        let agent = agent(Duration::from_secs(1), false);
+        assert_eq!(agent.config().max_redirects(), 0);
+        assert!(agent.config().proxy().is_none());
+        assert!(agent.config().https_only());
+    }
+
+    #[test]
+    fn agent_allows_http_only_when_flagged() {
+        let agent = agent(Duration::from_secs(1), true);
+        assert_eq!(agent.config().max_redirects(), 0);
+        assert!(agent.config().proxy().is_none());
+        assert!(!agent.config().https_only());
     }
 }
