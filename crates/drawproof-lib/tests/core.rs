@@ -748,3 +748,112 @@ fn build_refuses_bad_log_snapshot() {
         .to_string();
     assert!(err.contains("receipt.log_head_hash"), "{err}");
 }
+
+fn variant_manifest(variant: u64) -> Manifest {
+    let lines: Vec<String> = (0..10)
+        .map(|i| {
+            let value = if i == 9 { 1000 + variant } else { i + 1 };
+            format!(r#"{{"id":"item-{i:03}","sha256":"{value:064x}"}}"#)
+        })
+        .collect();
+    Manifest::from_jsonl(lines.join("\n").as_bytes()).unwrap()
+}
+
+#[test]
+fn cherry_pick_all_variants_verify_and_audit_exposes_count() {
+    let key = signing_key();
+    let pubkey = key.verifying_key().to_bytes();
+    let genesis = log::genesis_hash("server-a", &pubkey).unwrap();
+    let beacon_proof = verified_beacon();
+    let mut entries = Vec::new();
+    let mut prev = hex::encode(genesis);
+    let mut bundles = Vec::new();
+    for variant in 0..3u64 {
+        let m = variant_manifest(variant);
+        let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+        let entry = log_entry(
+            "server-a",
+            variant,
+            BEACON_ROUND - 1,
+            &hex::encode(c.sha256().unwrap()),
+            prev,
+        );
+        prev = hex::encode(log::entry_hash(&entry).unwrap());
+        entries.push(entry.clone());
+        let r = receipt::sign(&c, &key, "server-a", BEACON_ROUND - 1, &entry).unwrap();
+        bundles.push(bundle::build(&m, &c, &beacon_proof, vec![r], 1).unwrap());
+    }
+    for bundle in &bundles {
+        let verified = bundle::verify_with_policy(bundle, &[pubkey], Some(1)).unwrap();
+        assert_eq!(verified.timely_receipts, 1);
+    }
+    let last_hash = log::entry_hash(entries.last().unwrap()).unwrap();
+    let head = log::sign_head(&key, "server-a", 3, &last_hash).unwrap();
+    log::audit(&entries, "server-a", &pubkey, Some(&head)).unwrap();
+    let in_window = entries
+        .iter()
+        .filter(|entry| {
+            entry.signed_at_round >= REGISTRATION_ROUND && entry.signed_at_round < BEACON_ROUND
+        })
+        .count();
+    assert_eq!(in_window, 3);
+}
+
+#[test]
+fn log_loss_bundle_still_verifies_but_audit_evidence_gone() {
+    let b = working_bundle();
+    bundle::verify(&b).unwrap();
+    let key = signing_key();
+    let receipt = &b.receipts[0];
+    let head = log::LogHead {
+        len: receipt.log_head_len,
+        head_hash: receipt.log_head_hash.clone(),
+        signature: receipt.log_head_signature.clone(),
+    };
+    let err = log::audit(
+        &[],
+        "server-a",
+        &key.verifying_key().to_bytes(),
+        Some(&head),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("len"), "{err}");
+}
+
+#[test]
+fn unallowlisted_log_receipt_not_counted() {
+    let m = manifest(10);
+    let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+    let b = verified_beacon();
+    let allowed = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let other_key = SigningKey::from_bytes(&[8u8; 32]);
+    let other = logged_receipt(&c, &other_key, "server-b", BEACON_ROUND - 1).unwrap();
+    let built = bundle::build(&m, &c, &b, vec![allowed, other], 1).unwrap();
+    let pubkey = signing_key().verifying_key().to_bytes();
+    let verified = bundle::verify_with_policy(&built, &[pubkey], Some(1)).unwrap();
+    assert_eq!(verified.timely_receipts, 1);
+    assert!(verified.receipts[0].counted && verified.receipts[0].timely);
+    assert!(!verified.receipts[1].counted && !verified.receipts[1].timely);
+}
+
+#[test]
+fn allowlisted_bad_head_rejected_even_when_quorum_met_elsewhere() {
+    let m = manifest(10);
+    let c = Commitment::new(m.root, m.len(), 5, REGISTRATION_ROUND, hex32(NONCE));
+    let b = verified_beacon();
+    let good = logged_receipt(&c, &signing_key(), "server-a", BEACON_ROUND - 1).unwrap();
+    let mut built = bundle::build(&m, &c, &b, vec![good], 1).unwrap();
+    let other_key = SigningKey::from_bytes(&[8u8; 32]);
+    let mut bad = logged_receipt(&c, &other_key, "server-b", BEACON_ROUND - 1).unwrap();
+    let wrong_key = SigningKey::from_bytes(&[9u8; 32]);
+    let entry_hash = hex32(&bad.log_entry_hash);
+    let head = log::sign_head(&wrong_key, "server-b", 1, &entry_hash).unwrap();
+    bad.log_head_signature = head.signature;
+    built.receipts.push(bad);
+    let pubkey = signing_key().verifying_key().to_bytes();
+    let err = bundle::verify_with_policy(&built, &[pubkey], Some(1))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("receipt.log_head_signature"), "{err}");
+}

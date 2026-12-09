@@ -412,3 +412,68 @@ fn parallel_signs_chain_stays_valid() {
     )
     .unwrap();
 }
+
+fn audit_cmd(key: &Path, log_path: &Path, head: Option<&Path>) -> Command {
+    let mut command = Command::cargo_bin("drawproof-server").unwrap();
+    command.args([
+        "audit",
+        "--key",
+        key.to_str().unwrap(),
+        "--log",
+        log_path.to_str().unwrap(),
+    ]);
+    if let Some(head) = head {
+        command.args(["--head", head.to_str().unwrap()]);
+    }
+    command
+}
+
+#[test]
+fn audit_subcommand_accepts_signed_chain_and_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let receipt: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let head_path = dir.path().join("head.json");
+    let head = json!({
+        "len": receipt["log_head_len"],
+        "head_hash": receipt["log_head_hash"],
+        "signature": receipt["log_head_signature"],
+    });
+    fs::write(&head_path, serde_json::to_vec(&head).unwrap()).unwrap();
+    audit_cmd(&key, &log_path, Some(&head_path))
+        .assert()
+        .success()
+        .stdout(contains("log: 1 entries"))
+        .stdout(contains("head len: 1"));
+    audit_cmd(&key, &log_path, None)
+        .assert()
+        .success()
+        .stdout(contains("log: 1 entries"));
+}
+
+#[test]
+fn audit_subcommand_rejects_broken_prev() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let mut value: Value = serde_json::from_slice(&fs::read(&log_path).unwrap()).unwrap();
+    value["prev_hash"] = json!("00".repeat(32));
+    fs::write(&log_path, format!("{value}\n")).unwrap();
+    audit_cmd(&key, &log_path, None)
+        .assert()
+        .failure()
+        .stderr(contains("prev_hash"));
+}
