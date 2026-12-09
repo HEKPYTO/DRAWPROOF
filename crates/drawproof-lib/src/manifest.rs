@@ -32,15 +32,22 @@ impl Manifest {
                 continue;
             }
             let number = line_index + 1;
-            let mut entry: Entry = serde_json::from_str(line).map_err(|error| {
-                field(
-                    &format!("manifest.line{number}"),
-                    format!("invalid JSON: {error}"),
-                )
-            })?;
-            util::validate_id(&entry.id, &format!("manifest.line{number}.id"))?;
-            let hash = util::fixed::<32>(&entry.sha256, &format!("manifest.line{number}.sha256"))?;
-            entry.sha256 = hex::encode(hash);
+            let (entry, hash) = match scan_canonical(line) {
+                Some(scanned) => scanned,
+                None => {
+                    let mut entry: Entry = serde_json::from_str(line).map_err(|error| {
+                        field(
+                            &format!("manifest.line{number}"),
+                            format!("invalid JSON: {error}"),
+                        )
+                    })?;
+                    util::validate_id(&entry.id, &format!("manifest.line{number}.id"))?;
+                    let hash =
+                        util::fixed::<32>(&entry.sha256, &format!("manifest.line{number}.sha256"))?;
+                    entry.sha256 = hex::encode(hash);
+                    (entry, hash)
+                }
+            };
             parsed.push((entry, hash));
         }
         if parsed.is_empty() {
@@ -97,6 +104,98 @@ impl Manifest {
     pub fn proof(&self, index: usize) -> Vec<[u8; 32]> {
         merkle::proof_from_levels(&self.levels, index)
     }
+}
+
+fn scan_ws(bytes: &[u8], pos: &mut usize) {
+    while *pos < bytes.len() && matches!(bytes[*pos], b' ' | b'\t') {
+        *pos += 1;
+    }
+}
+
+fn scan_expect(bytes: &[u8], pos: &mut usize, byte: u8) -> Option<()> {
+    if bytes.get(*pos) == Some(&byte) {
+        *pos += 1;
+        Some(())
+    } else {
+        None
+    }
+}
+
+fn scan_token<'a>(line: &'a str, bytes: &[u8], pos: &mut usize) -> Option<&'a str> {
+    scan_expect(bytes, pos, b'"')?;
+    let start = *pos;
+    while *pos < bytes.len() {
+        let byte = bytes[*pos];
+        if byte == b'"' {
+            let token = &line[start..*pos];
+            *pos += 1;
+            return Some(token);
+        }
+        if byte == b'\\' || byte < 0x20 || byte == 0x7f || byte >= 0x80 {
+            return None;
+        }
+        *pos += 1;
+    }
+    None
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn scan_canonical(line: &str) -> Option<(Entry, [u8; 32])> {
+    let bytes = line.as_bytes();
+    let mut pos = 0usize;
+    scan_expect(bytes, &mut pos, b'{')?;
+    scan_ws(bytes, &mut pos);
+    if scan_token(line, bytes, &mut pos)? != "id" {
+        return None;
+    }
+    scan_ws(bytes, &mut pos);
+    scan_expect(bytes, &mut pos, b':')?;
+    scan_ws(bytes, &mut pos);
+    let id = scan_token(line, bytes, &mut pos)?;
+    if id.is_empty() || id.len() > util::MAX_ID_LEN {
+        return None;
+    }
+    scan_ws(bytes, &mut pos);
+    scan_expect(bytes, &mut pos, b',')?;
+    scan_ws(bytes, &mut pos);
+    if scan_token(line, bytes, &mut pos)? != "sha256" {
+        return None;
+    }
+    scan_ws(bytes, &mut pos);
+    scan_expect(bytes, &mut pos, b':')?;
+    scan_ws(bytes, &mut pos);
+    let sha = scan_token(line, bytes, &mut pos)?;
+    scan_ws(bytes, &mut pos);
+    scan_expect(bytes, &mut pos, b'}')?;
+    if pos != bytes.len() || sha.len() != 64 {
+        return None;
+    }
+    let mut hash = [0u8; 32];
+    for (index, pair) in hash.iter_mut().enumerate() {
+        let hi = hex_nibble(sha.as_bytes()[index * 2])?;
+        let lo = hex_nibble(sha.as_bytes()[index * 2 + 1])?;
+        *pair = (hi << 4) | lo;
+    }
+    let sha256 = if sha.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        sha.to_ascii_lowercase()
+    } else {
+        sha.to_string()
+    };
+    Some((
+        Entry {
+            id: id.to_string(),
+            sha256,
+        },
+        hash,
+    ))
 }
 
 pub(crate) fn leaf_hash(id: &str, hash: &[u8; 32]) -> [u8; 32] {
