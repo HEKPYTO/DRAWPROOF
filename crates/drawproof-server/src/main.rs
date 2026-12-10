@@ -9,6 +9,7 @@ use drawproof_lib::commitment::Commitment;
 use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
 use drawproof_lib::log::{self, LogEntry, LogHead};
 use drawproof_lib::{beacon, commitment_policy, keyfile, receipt};
+use serde::Serialize;
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +46,8 @@ struct Sign {
     log: PathBuf,
     #[arg(long)]
     out: PathBuf,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args)]
@@ -57,19 +60,98 @@ struct Audit {
     log: PathBuf,
     #[arg(long)]
     head: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Serialize)]
+struct SignVerdict {
+    verdict: &'static str,
+    commitment_policy_applied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commitment_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signed_at_round: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log_index: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_round: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AuditVerdict {
+    verdict: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entries: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_len: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn print_json<T: Serialize>(value: &T) {
+    println!("{}", serde_json::to_string(value).unwrap());
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("error: {error:#}");
-        std::process::exit(1);
+    match run() {
+        Ok(code) => std::process::exit(code as i32),
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<u8> {
     match Cli::parse().command {
-        Command::Sign(args) => sign(args),
-        Command::Audit(args) => audit(args),
+        Command::Sign(args) => {
+            let json = args.json;
+            let policy_applied = args.commitment_policy.is_some();
+            match sign(args) {
+                Ok(()) => Ok(0),
+                Err(error) if json => {
+                    print_json(&SignVerdict {
+                        verdict: "refused",
+                        commitment_policy_applied: policy_applied,
+                        commitment_sha256: None,
+                        signed_at_round: None,
+                        log_index: None,
+                        selection_round: None,
+                        server: None,
+                        receipt: None,
+                        error: Some(format!("{error:#}")),
+                    });
+                    Ok(1)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Command::Audit(args) => {
+            let json = args.json;
+            match audit(args) {
+                Ok(()) => Ok(0),
+                Err(error) if json => {
+                    print_json(&AuditVerdict {
+                        verdict: "broken",
+                        entries: None,
+                        head_len: None,
+                        head_hash: None,
+                        error: Some(format!("{error:#}")),
+                    });
+                    Ok(1)
+                }
+                Err(error) => Err(error),
+            }
+        }
     }
 }
 
@@ -242,10 +324,24 @@ fn sign(args: Sign) -> Result<()> {
     let receipt = receipt::sign(&commitment, &key, &name, entry.signed_at_round, &entry)?;
     std::fs::write(&args.out, serde_json::to_vec_pretty(&receipt)?)
         .with_context(|| format!("receipt: cannot write {}", args.out.display()))?;
-    println!("receipt: {}", args.out.display());
-    println!("server: {name}");
-    println!("signed at round: {}", entry.signed_at_round);
-    println!("selection round: {selection}");
+    if args.json {
+        print_json(&SignVerdict {
+            verdict: "signed",
+            commitment_policy_applied: args.commitment_policy.is_some(),
+            commitment_sha256: Some(commitment_sha256),
+            signed_at_round: Some(entry.signed_at_round),
+            log_index: Some(entry.index),
+            selection_round: Some(selection),
+            server: Some(name.clone()),
+            receipt: Some(args.out.display().to_string()),
+            error: None,
+        });
+    } else {
+        println!("receipt: {}", args.out.display());
+        println!("server: {name}");
+        println!("signed at round: {}", entry.signed_at_round);
+        println!("selection round: {selection}");
+    }
     Ok(())
 }
 
@@ -272,8 +368,18 @@ fn audit(args: Audit) -> Result<()> {
         Some(last) => hex::encode(log::entry_hash(last)?),
         None => hex::encode(log::genesis_hash(&name, &public_key)?),
     };
-    println!("log: {} entries", entries.len());
-    println!("head len: {}", entries.len());
-    println!("head hash: {head_hash}");
+    if args.json {
+        print_json(&AuditVerdict {
+            verdict: "ok",
+            entries: Some(entries.len()),
+            head_len: Some(entries.len()),
+            head_hash: Some(head_hash),
+            error: None,
+        });
+    } else {
+        println!("log: {} entries", entries.len());
+        println!("head len: {}", entries.len());
+        println!("head hash: {head_hash}");
+    }
     Ok(())
 }

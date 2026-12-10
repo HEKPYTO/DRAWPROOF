@@ -840,3 +840,126 @@ fn sign_with_policy_rejects_malformed_policy() {
         assert_policy_refuses(dir.path(), &key, &commitment, &policy, stem);
     }
 }
+
+fn stdout_json(output: &std::process::Output) -> Value {
+    assert!(
+        output.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn sign_json_signed_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    let mut command = sign_cmd(&key, &commitment, &url, &out, &log_path);
+    command.arg("--json");
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    let receipt: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(value["verdict"], json!("signed"));
+    assert_eq!(value["commitment_policy_applied"], json!(false));
+    assert_eq!(value["commitment_sha256"], receipt["commitment_sha256"]);
+    assert_eq!(value["commitment_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(value["signed_at_round"], json!(34_230_592));
+    assert_eq!(value["log_index"], json!(0));
+    assert_eq!(value["selection_round"], json!(34_230_594));
+    assert_eq!(value["server"], json!("server-a"));
+    assert_eq!(value["receipt"], json!(out.to_str().unwrap()));
+}
+
+#[test]
+fn sign_json_refused_by_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let policy = write_policy(
+        dir.path(),
+        "policy.json",
+        &format!("{{\"allow_roots\":[\"{}\"]}}", hex_bytes(&[9u8; 32])),
+    );
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let output = Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--json",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--commitment-policy",
+            policy.to_str().unwrap(),
+            "--beacon-url",
+            "http://127.0.0.1:1",
+            "--timeout",
+            "10",
+            "--log",
+            log_path.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("refused"));
+    assert_eq!(value["commitment_policy_applied"], json!(true));
+    assert!(value["error"].as_str().unwrap().contains("commitment.policy"));
+    assert!(!out.exists());
+    assert!(!log_path.exists());
+}
+
+#[test]
+fn audit_json_ok_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let receipt: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let mut command = audit_cmd(&key, &log_path, None);
+    command.arg("--json");
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("ok"));
+    assert_eq!(value["entries"], json!(1));
+    assert_eq!(value["head_len"], json!(1));
+    assert_eq!(value["head_hash"], receipt["log_head_hash"]);
+}
+
+#[test]
+fn audit_json_broken_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let mut value: Value = serde_json::from_slice(&fs::read(&log_path).unwrap()).unwrap();
+    value["prev_hash"] = json!("00".repeat(32));
+    fs::write(&log_path, format!("{value}\n")).unwrap();
+    let mut command = audit_cmd(&key, &log_path, None);
+    command.arg("--json");
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("broken"));
+    assert!(value["error"].as_str().unwrap().contains("prev_hash"));
+}
