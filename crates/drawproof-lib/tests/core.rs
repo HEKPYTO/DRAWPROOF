@@ -140,7 +140,7 @@ fn merkle_golden_and_proofs() {
         "36642e73c2540ab121e3a6bf9545b0a24982cd830eb13d3cd19de3ce6c021ec1"
     );
     for index in 0..leaves.len() {
-        let proof = merkle::proof(&leaves, index);
+        let proof = merkle::proof(&leaves, index).unwrap();
         assert!(merkle::verify_inclusion(
             leaves[index],
             index as u64,
@@ -158,7 +158,7 @@ fn merkle_rejects_tampered_proof() {
         .map(|data| merkle::leaf_hash(data))
         .collect::<Vec<_>>();
     let root = merkle::root(&leaves);
-    let mut proof = merkle::proof(&leaves, 1);
+    let mut proof = merkle::proof(&leaves, 1).unwrap();
     proof[0][0] ^= 0xff;
     assert!(!merkle::verify_inclusion(
         leaves[1],
@@ -178,7 +178,42 @@ fn manifest_sorts_and_hashes() {
     .unwrap();
     assert_eq!(m.entries[0].id, "a");
     assert_eq!(m.entries[1].id, "b");
-    assert_eq!(m.root, merkle::root(&[m.leaf(0), m.leaf(1)]));
+    assert_eq!(
+        m.root,
+        merkle::root(&[m.leaf(0).unwrap(), m.leaf(1).unwrap()])
+    );
+}
+
+#[test]
+fn manifest_and_merkle_reject_out_of_range_indices() {
+    let m = manifest(3);
+    let leaf_err = m.leaf(3).unwrap_err().to_string();
+    assert!(leaf_err.contains("manifest.index"), "{leaf_err}");
+    let proof_err = m.proof(3).unwrap_err().to_string();
+    assert!(proof_err.contains("manifest.index"), "{proof_err}");
+    assert!(m.leaf(2).is_ok());
+    let proof = m.proof(2).unwrap();
+    assert!(merkle::verify_inclusion(
+        m.leaf(2).unwrap(),
+        2,
+        m.len(),
+        &proof,
+        m.root
+    ));
+    let one = manifest(1);
+    assert!(one.leaf(0).is_ok());
+    assert!(one.proof(0).unwrap().is_empty());
+    assert!(one.leaf(1).is_err());
+    assert!(one.proof(1).is_err());
+    let leaves: Vec<[u8; 32]> = (0..3u8).map(|byte| merkle::leaf_hash(&[byte])).collect();
+    let levels = merkle::levels(&leaves);
+    let merkle_err = merkle::proof(&leaves, 3).unwrap_err().to_string();
+    assert!(merkle_err.contains("merkle.index"), "{merkle_err}");
+    assert!(merkle::proof(&leaves, 2).is_ok());
+    assert!(merkle::proof(&[], 0).is_err());
+    assert!(merkle::proof_from_levels(&levels, 3).is_err());
+    assert!(merkle::proof_from_levels(&levels, 2).is_ok());
+    assert!(merkle::proof_from_levels(&[], 0).is_err());
 }
 
 #[test]

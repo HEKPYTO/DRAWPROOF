@@ -100,8 +100,11 @@ fn merkle_valid_proofs_from_both_constructions_up_to_130() {
         );
         for index in 0..n {
             for (kind, proof) in [
-                ("proof", merkle::proof(&leaves, index)),
-                ("levels", merkle::proof_from_levels(&levels, index)),
+                ("proof", merkle::proof(&leaves, index).unwrap()),
+                (
+                    "levels",
+                    merkle::proof_from_levels(&levels, index).unwrap(),
+                ),
             ] {
                 assert!(
                     merkle::verify_inclusion(leaves[index], index as u64, n as u64, &proof, root),
@@ -120,8 +123,8 @@ fn merkle_tamper_is_rejected_up_to_130() {
         let levels = merkle::levels(&leaves);
         for index in 0..n {
             let proofs = [
-                merkle::proof(&leaves, index),
-                merkle::proof_from_levels(&levels, index),
+                merkle::proof(&leaves, index).unwrap(),
+                merkle::proof_from_levels(&levels, index).unwrap(),
             ];
             for (kind, proof) in proofs.iter().enumerate() {
                 let mut bad_leaf = leaves[index];
@@ -240,16 +243,17 @@ fn manifest_generated_valid_matches_reference() {
         for (index, (id, sha)) in expected.iter().enumerate() {
             let leaf = spec_leaf(id, &hex32(sha));
             assert_eq!(
-                manifest.leaf(index),
+                manifest.leaf(index).unwrap(),
                 leaf,
                 "trial={trial} index={index} leaf"
             );
+            let proof = manifest.proof(index).unwrap();
             assert!(
                 merkle::verify_inclusion(
                     leaf,
                     index as u64,
                     manifest.len(),
-                    &manifest.proof(index),
+                    &proof,
                     manifest.root
                 ),
                 "trial={trial} index={index} manifest proof rejected"

@@ -1,3 +1,4 @@
+use crate::error::{Error, Result, field};
 use crate::util;
 
 pub fn leaf_hash(data: &[u8]) -> [u8; 32] {
@@ -19,10 +20,20 @@ pub fn root(leaves: &[[u8; 32]]) -> [u8; 32] {
     }
 }
 
-pub fn proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
+fn index_error(index: usize, len: usize) -> Error {
+    field(
+        "merkle.index",
+        format!("index {index} out of range for {len} leaves"),
+    )
+}
+
+pub fn proof(leaves: &[[u8; 32]], index: usize) -> Result<Vec<[u8; 32]>> {
+    if index >= leaves.len() {
+        return Err(index_error(index, leaves.len()));
+    }
     let mut out = Vec::new();
     collect_proof(leaves, index, &mut out);
-    out
+    Ok(out)
 }
 
 pub fn levels(leaves: &[[u8; 32]]) -> Vec<Vec<[u8; 32]>> {
@@ -44,12 +55,10 @@ pub fn levels(leaves: &[[u8; 32]]) -> Vec<Vec<[u8; 32]>> {
     levels
 }
 
-pub fn proof_from_levels(levels: &[Vec<[u8; 32]>], index: usize) -> Vec<[u8; 32]> {
-    let Some(first) = levels.first() else {
-        return Vec::new();
-    };
-    if index >= first.len() {
-        return proof(first, index);
+pub fn proof_from_levels(levels: &[Vec<[u8; 32]>], index: usize) -> Result<Vec<[u8; 32]>> {
+    let first_len = levels.first().map_or(0, Vec::len);
+    if index >= first_len {
+        return Err(index_error(index, first_len));
     }
     let mut out = Vec::new();
     let mut idx = index;
@@ -64,7 +73,7 @@ pub fn proof_from_levels(levels: &[Vec<[u8; 32]>], index: usize) -> Vec<[u8; 32]
         }
         idx /= 2;
     }
-    out
+    Ok(out)
 }
 
 pub fn verify_inclusion(

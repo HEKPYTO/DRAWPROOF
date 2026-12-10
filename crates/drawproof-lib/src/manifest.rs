@@ -97,11 +97,24 @@ impl Manifest {
         hex::encode(self.root)
     }
 
-    pub fn leaf(&self, index: usize) -> [u8; 32] {
-        self.levels[0][index]
+    fn check_index(&self, index: usize) -> Result<()> {
+        let len = self.levels.first().map_or(0, Vec::len);
+        if index >= len {
+            return Err(field(
+                "manifest.index",
+                format!("index {index} out of range for {len} leaves"),
+            ));
+        }
+        Ok(())
     }
 
-    pub fn proof(&self, index: usize) -> Vec<[u8; 32]> {
+    pub fn leaf(&self, index: usize) -> Result<[u8; 32]> {
+        self.check_index(index)?;
+        Ok(self.levels[0][index])
+    }
+
+    pub fn proof(&self, index: usize) -> Result<Vec<[u8; 32]>> {
+        self.check_index(index)?;
         merkle::proof_from_levels(&self.levels, index)
     }
 }

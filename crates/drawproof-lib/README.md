@@ -44,6 +44,14 @@ SHA256(0x00 || "drawproof/v1/item" || u32be(id length) || id || item hash)
 Internal nodes hash `SHA256(0x01 || left || right)`. The tree uses the RFC 6962
 split rule: the largest power of two strictly smaller than the number of leaves.
 
+`Manifest::leaf` and `Manifest::proof` return `Result` and fail with a
+`manifest.index` field error when the index is at or past the leaf
+count. `merkle::proof` and `merkle::proof_from_levels` do the same with
+a `merkle.index` field error, including for empty input. A
+single-leaf tree has an empty proof. `merkle::verify_inclusion` is
+unchanged: it returns `false` for an out-of-range index or an empty
+tree.
+
 ## Derivation
 
 For attempt counter `i`, starting at zero:

@@ -159,17 +159,17 @@ pub fn build(
     let indices = derive::indices(beacon_proof.randomness(), &root, commitment.n, commitment.k)?;
     let sample = indices
         .iter()
-        .map(|&index| {
+        .map(|&index| -> Result<SampleItem> {
             let entry = &manifest.entries[index as usize];
-            let proof = manifest.proof(index as usize);
-            SampleItem {
+            let proof = manifest.proof(index as usize)?;
+            Ok(SampleItem {
                 index,
                 item_id: entry.id.clone(),
                 item_hash: entry.sha256.clone(),
                 proof: proof.iter().map(hex::encode).collect(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     let chain = beacon::chain();
     Ok(Bundle {
         version: VERSION.to_string(),
