@@ -13,6 +13,11 @@ reports.
 | `drawproof verify` | Verify a bundle offline, optionally against a signer policy |
 | `drawproof report` | Verify a bundle and write a self-contained HTML report |
 
+File outputs (commitment, bundle, and report) are written atomically:
+a synced temporary file in the destination directory is renamed over
+the destination, so an existing file is replaced whole and a failed
+write leaves it unchanged.
+
 ## Verification policy
 
 A bundle declares its own signer keys and required count. Those values are not

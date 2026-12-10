@@ -397,6 +397,59 @@ fn capped_reader_rejects_oversized_documents() {
 }
 
 #[test]
+fn atomic_write_replaces_destination_without_litter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.json");
+    fs::write(&path, b"old-content").unwrap();
+    files::write_atomic(&path, b"new-content", "test").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new-content");
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["out.json"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn atomic_write_failure_leaves_destination_intact() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.json");
+    fs::write(&path, b"old-content").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = files::write_atomic(&path, b"new-content", "test");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"old-content");
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["out.json"]);
+}
+
+#[test]
+fn bundle_save_overwrite_roundtrips_without_litter() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bundle.json");
+    let built = working_bundle();
+    built.save(&path).unwrap();
+    let first = fs::read(&path).unwrap();
+    built.save(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), first);
+    assert!(bundle::Bundle::load(&path).is_ok());
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["bundle.json"]);
+}
+
+#[test]
 fn scale_100k_load_build_verify_within_budget() {
     let lines: Vec<String> = (0..100_000)
         .map(|i| format!(r#"{{"id":"item-{i:03}","sha256":"{:064x}"}}"#, i + 1))

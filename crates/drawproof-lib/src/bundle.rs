@@ -424,8 +424,7 @@ impl Bundle {
     pub fn save(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
         check_within_load_cap(bytes.len() as u64)?;
-        std::fs::write(path, bytes)
-            .map_err(|error| field("bundle", format!("{}: {error}", path.display())))
+        files::write_atomic(path, &bytes, "bundle")
     }
 }
 

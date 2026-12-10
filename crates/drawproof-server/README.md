@@ -55,7 +55,10 @@ drawproof-server sign --key signer.key --commitment commitment.json --log signer
    hash. A partial last line or any chain break refuses signing and leaves
    the log unchanged. Signing never repairs a corrupt log.
 8. Appends the entry for a new commitment hash, syncs the log file and its
-   directory, and only then signs the receipt and writes it. For a hash
+   directory, and only then signs the receipt and writes it atomically
+   (synced temporary file renamed over the destination, so an existing
+   receipt file is replaced whole and a failed write leaves it
+   unchanged). For a hash
    already in the log, the signer writes no new entry and reissues a receipt
    against the existing entry. A crash after the append step leaves an
    orphan entry and no receipt; a retry reissues against that entry.

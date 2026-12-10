@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 use drawproof_lib::commitment::Commitment;
-use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
+use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped, write_atomic};
 use drawproof_lib::manifest::Manifest;
 use drawproof_lib::{beacon, bundle, keyfile, log, receipt, report};
 use serde::Serialize;
@@ -326,7 +326,11 @@ fn commit(args: Commit) -> Result<()> {
         Commitment::random_nonce()?,
     );
     commitment.validate()?;
-    std::fs::write(&args.out, serde_json::to_vec_pretty(&commitment)?)?;
+    write_atomic(
+        &args.out,
+        &serde_json::to_vec_pretty(&commitment)?,
+        "commitment",
+    )?;
     println!("commitment: {}", args.out.display());
     println!("registration round: {}", commitment.round);
     println!(
@@ -538,7 +542,7 @@ fn report(args: Report) -> Result<u8> {
     if args.json {
         return match &checked {
             CheckedBundle::Policy(verified) => {
-                std::fs::write(&args.out, report::html(verified))?;
+                write_atomic(&args.out, report::html(verified).as_bytes(), "report")?;
                 print_json(&verdict_for(
                     &checked,
                     "verified",
@@ -560,7 +564,7 @@ fn report(args: Report) -> Result<u8> {
                 Ok(3)
             }
             CheckedBundle::Unpinned(unpinned) => {
-                std::fs::write(&args.out, report::html_unpinned(unpinned))?;
+                write_atomic(&args.out, report::html_unpinned(unpinned).as_bytes(), "report")?;
                 print_json(&verdict_for(
                     &checked,
                     "unpinned",
@@ -573,7 +577,7 @@ fn report(args: Report) -> Result<u8> {
     }
     match &checked {
         CheckedBundle::Policy(verified) => {
-            std::fs::write(&args.out, report::html(verified))?;
+            write_atomic(&args.out, report::html(verified).as_bytes(), "report")?;
             println!("report: {}", args.out.display());
         }
         CheckedBundle::Unpinned(unpinned) => {
@@ -583,7 +587,7 @@ fn report(args: Report) -> Result<u8> {
                 );
                 return Ok(3);
             }
-            std::fs::write(&args.out, report::html_unpinned(unpinned))?;
+            write_atomic(&args.out, report::html_unpinned(unpinned).as_bytes(), "report")?;
             println!(
                 "report: {} (local-only; no signer policy supplied)",
                 args.out.display()

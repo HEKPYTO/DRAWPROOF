@@ -151,7 +151,12 @@ the tracked scale guarantee; this document makes no per-operation time
 claim. Operators must keep serialized bundles at or under 64 MiB.
 `Bundle::save` refuses a serialization over the cap before writing
 anything, and `Bundle::load` rejects larger files, both with a `bundle`
-field error.
+field error. `files::write_atomic` writes output files (bundles,
+commitments, receipts, and reports) by writing and syncing a temporary
+file in the destination directory, then renaming it over the
+destination and syncing the directory on Unix. An existing destination
+is replaced atomically; a failed write leaves it unchanged. Key files
+are not written this way: they use exclusive create-new.
 
 The bundle's own signer keys and required count are self-declared.
 `bundle::verify` takes the expected Ed25519 public keys and an optional

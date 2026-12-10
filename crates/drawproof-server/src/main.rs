@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use drawproof_lib::commitment::Commitment;
-use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
+use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped, write_atomic};
 use drawproof_lib::log::{self, LogEntry, LogHead};
 use drawproof_lib::{beacon, commitment_policy, keyfile, receipt};
 use serde::Serialize;
@@ -322,8 +322,8 @@ fn sign(args: Sign) -> Result<()> {
         }
     };
     let receipt = receipt::sign(&commitment, &key, &name, entry.signed_at_round, &entry)?;
-    std::fs::write(&args.out, serde_json::to_vec_pretty(&receipt)?)
-        .with_context(|| format!("receipt: cannot write {}", args.out.display()))?;
+    let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
+    write_atomic(&args.out, &receipt_bytes, "receipt")?;
     if args.json {
         print_json(&SignVerdict {
             verdict: "signed",
