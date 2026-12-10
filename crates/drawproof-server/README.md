@@ -136,6 +136,34 @@ the log tip, and audit also checks that the head matches the final entry and
 that its signature verifies under the key. Without `--head`, audit validates
 the chain and prints the final head length and hash. Audit signs nothing.
 
+## JSON verdicts
+
+`sign` and `audit` accept `--json` after the subcommand. JSON mode
+writes exactly one JSON object to stdout and nothing to stderr.
+Human-readable output is suppressed. A command line usage error
+still exits 2 with the usual clap message and no JSON object. Exit
+codes are the same with and without `--json`: 0 on success, 1 on
+refusal or audit failure, 2 on usage error.
+
+| Command | Verdict values | Exit codes |
+|---|---|---|
+| `sign` | `signed`, `refused` | 0, 1 |
+| `audit` | `ok`, `broken` | 0, 1 |
+
+A `signed` object carries `verdict`, `commitment_policy_applied`,
+`commitment_sha256`, `signed_at_round`, `log_index`,
+`selection_round`, `server`, and `receipt`. A `refused` object
+carries only `verdict`, `commitment_policy_applied`, and `error`.
+`commitment_policy_applied` is true only when `--commitment-policy`
+was supplied, whether the policy allowed the commitment or refused
+it. It is distinct from the verifier `policy_applied` field in the
+`drawproof` client.
+
+An `ok` object carries `verdict`, `entries`, `head_len`, and
+`head_hash`. A `broken` object carries only `verdict` and `error`.
+The `error` text names the failed field in the same form as the
+human output, without secrets.
+
 ## Log custody and publication
 
 - One log file per signer key, on the signer host. A new key needs a new log

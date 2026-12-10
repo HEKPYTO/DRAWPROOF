@@ -79,6 +79,39 @@ selection round has been published.
 - `2`: command line usage error
 - `3`: internally consistent but no signer policy; add `--signer` or `--allow-unpinned`
 
+Exit codes are the same with and without `--json`.
+
+## JSON verdicts
+
+`draw`, `verify`, and `report` accept `--json` after the subcommand.
+JSON mode writes exactly one JSON object to stdout and nothing to
+stderr. Human-readable output is suppressed. A command line usage
+error still exits 2 with the usual clap message and no JSON object.
+`keygen` and `commit` take no `--json` flag because they produce no
+trust verdict.
+
+| Command | Verdict values | Exit codes |
+|---|---|---|
+| `verify` | `verified`, `unpinned`, `rejected`, `no_policy` | 0, 0, 1, 3 |
+| `report` | `verified`, `unpinned`, `rejected`, `no_policy` | 0, 0, 1, 3 |
+| `draw` | `drawn`, `failed` | 0, 1 |
+
+The `verify` and `report` objects carry `verdict`, `policy_applied`,
+`policy_signers`, `required`, `receipts_present`, `timely_receipts`,
+`sample_count`, `commitment_sha256`, `beacon_round`, `chain`, and
+`n`. A successful `report` also carries `report`, the HTML report
+path. Only a `verified` verdict sets `policy_applied` to true.
+`policy_signers` is the allowlisted signer count for `verified` and
+null for `unpinned` and `no_policy`. A `rejected` object carries only
+`verdict`, `policy_applied` false, and `error`. A `no_policy` object
+carries the counts plus `error`. The `error` text names the failed
+field in the same form as the human output, without secrets.
+
+A `drawn` object carries `verdict`, `bundle`, `root`,
+`commitment_sha256`, `beacon_round`, `sample_count`,
+`timely_receipts`, `receipts_present`, and `required`. A `failed`
+object carries only `verdict` and `error`.
+
 ## Tests
 
 ```sh
