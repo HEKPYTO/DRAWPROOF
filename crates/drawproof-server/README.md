@@ -65,7 +65,9 @@ equals the log entry round. A verifier only counts receipts with
 `signed_at_round` below the selection round, and every receipt in a v2 bundle
 must carry a valid log snapshot. The signer also fetches the selection round
 directly and refuses if it already exists. With the default endpoint, the
-latest round must be within four rounds of the local clock. A relay can
+latest round must be within four rounds of the local clock. If the
+expected round cannot be computed from the local clock, the signer
+refuses. A relay can
 withhold data, but it cannot forge the BLS proof; a custom mirror is the
 operator's trust choice. A custom `--beacon-url` must use https. The signer
 follows no redirects and takes no proxy from the environment, so an operator

@@ -92,15 +92,22 @@ pub fn fetch_latest(base_url: &str, timeout: Duration) -> Result<VerifiedBeacon>
 
 fn ensure_fresh(beacon: &VerifiedBeacon) -> Result<()> {
     let now = UnixTime::from(std::time::SystemTime::now());
-    let Some(expected) = chain().schedule().round_at(now) else {
-        return Ok(());
+    check_freshness(beacon.round(), chain().schedule().round_at(now))
+}
+
+fn check_freshness(round: u64, expected: Option<u64>) -> Result<()> {
+    let Some(expected) = expected else {
+        return Err(field(
+            "beacon.freshness",
+            "expected round is unknown for the local clock",
+        ));
     };
-    if beacon.round().saturating_add(MAX_LATEST_ROUND_LAG) < expected {
+    if round.saturating_add(MAX_LATEST_ROUND_LAG) < expected {
         return Err(field(
             "beacon.freshness",
             format!(
                 "round {} is more than {MAX_LATEST_ROUND_LAG} rounds behind the local clock ({expected})",
-                beacon.round()
+                round
             ),
         ));
     }
@@ -216,6 +223,38 @@ mod tests {
         assert_eq!(agent.config().max_redirects(), 0);
         assert!(agent.config().proxy().is_none());
         assert!(agent.config().https_only());
+    }
+
+    #[test]
+    fn freshness_refuses_when_expected_round_unknown() {
+        let err = check_freshness(7, None).unwrap_err().to_string();
+        assert!(err.contains("beacon.freshness"), "{err}");
+    }
+
+    #[test]
+    fn freshness_accepts_within_lag() {
+        assert!(check_freshness(10, Some(14)).is_ok());
+        assert!(check_freshness(10, Some(10)).is_ok());
+        assert!(check_freshness(u64::MAX - 1, Some(u64::MAX)).is_ok());
+    }
+
+    #[test]
+    fn freshness_rejects_beyond_lag() {
+        let err = check_freshness(10, Some(15)).unwrap_err().to_string();
+        assert!(err.contains("beacon.freshness"), "{err}");
+    }
+
+    #[test]
+    fn schedule_none_before_genesis_and_some_at_genesis() {
+        let schedule =
+            drand::Schedule::new(1_700_000_100, std::num::NonZeroU32::new(3).unwrap());
+        let before = schedule.round_at(UnixTime::from_secs(1_700_000_099));
+        assert_eq!(before, None);
+        let err = check_freshness(1, before).unwrap_err().to_string();
+        assert!(err.contains("beacon.freshness"), "{err}");
+        let at = schedule.round_at(UnixTime::from_secs(1_700_000_100));
+        assert_eq!(at, Some(1));
+        assert!(check_freshness(1, at).is_ok());
     }
 
     #[test]
