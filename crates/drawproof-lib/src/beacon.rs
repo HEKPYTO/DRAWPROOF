@@ -197,6 +197,29 @@ fn agent(timeout: Duration, allow_http: bool) -> ureq::Agent {
         .into()
 }
 
+fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "beacon-url-redacted".to_string();
+    };
+    if scheme.is_empty() {
+        return "beacon-url-redacted".to_string();
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if host.is_empty() {
+        return "beacon-url-redacted".to_string();
+    }
+    format!("{scheme}://{host}")
+}
+
+fn render_fetch_error(url: &str, error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::BadUri(_) => "bad uri".to_string(),
+        ureq::Error::RequireHttpsOnly(_) => "configured for https only".to_string(),
+        other => other.to_string().replace(url, &redact_url(url)),
+    }
+}
+
 fn get(url: &str, timeout: Duration, allow_http: bool) -> std::result::Result<Vec<u8>, FetchError> {
     let agent = agent(timeout, allow_http);
     match agent.get(url).call() {
@@ -205,11 +228,15 @@ fn get(url: &str, timeout: Duration, allow_http: bool) -> std::result::Result<Ve
             .with_config()
             .limit(MAX_BEACON_BYTES + 1)
             .read_to_vec()
-            .map_err(|error| FetchError::Other(format!("read {url}: {error}"))),
+            .map_err(|error| FetchError::Other(format!("read {}: {error}", redact_url(url)))),
         Err(ureq::Error::StatusCode(code)) if code == 404 || code == 425 => {
             Err(FetchError::NotFound)
         }
-        Err(error) => Err(FetchError::Other(format!("{url}: {error}"))),
+        Err(error) => Err(FetchError::Other(format!(
+            "{}: {}",
+            redact_url(url),
+            render_fetch_error(url, &error)
+        ))),
     }
 }
 
@@ -246,8 +273,7 @@ mod tests {
 
     #[test]
     fn schedule_none_before_genesis_and_some_at_genesis() {
-        let schedule =
-            drand::Schedule::new(1_700_000_100, std::num::NonZeroU32::new(3).unwrap());
+        let schedule = drand::Schedule::new(1_700_000_100, std::num::NonZeroU32::new(3).unwrap());
         let before = schedule.round_at(UnixTime::from_secs(1_700_000_099));
         assert_eq!(before, None);
         let err = check_freshness(1, before).unwrap_err().to_string();
@@ -255,6 +281,50 @@ mod tests {
         let at = schedule.round_at(UnixTime::from_secs(1_700_000_100));
         assert_eq!(at, Some(1));
         assert!(check_freshness(1, at).is_ok());
+    }
+
+    #[test]
+    fn redact_url_strips_userinfo_path_query_and_fragment() {
+        assert_eq!(
+            redact_url("https://user:pass@host:8443/path?token=x#frag"),
+            "https://host:8443"
+        );
+        assert_eq!(
+            redact_url("http://127.0.0.1:8080/abc?token=x"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            redact_url("https://api.drand.sh/abc/public/latest"),
+            "https://api.drand.sh"
+        );
+    }
+
+    #[test]
+    fn redact_url_keeps_ipv6_authority() {
+        assert_eq!(
+            redact_url("https://user:pass@[::1]:8443/p?q=1"),
+            "https://[::1]:8443"
+        );
+        assert_eq!(
+            redact_url("https://[2001:db8::1]/p"),
+            "https://[2001:db8::1]"
+        );
+    }
+
+    #[test]
+    fn redact_url_garbage_falls_back_without_leaking() {
+        for input in [
+            "not-a-url-secret",
+            "https://user:pass@",
+            "://host/path-secret",
+            "",
+            "https://user:pass@/path?token=x",
+        ] {
+            let out = redact_url(input);
+            assert_eq!(out, "beacon-url-redacted", "{input}");
+            assert!(!out.contains("secret"), "{input}");
+            assert!(!out.contains("pass"), "{input}");
+        }
     }
 
     #[test]

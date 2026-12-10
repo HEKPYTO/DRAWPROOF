@@ -977,3 +977,30 @@ fn beacon_accepts_loopback_http_url() {
     assert!(err.contains("beacon.fetch"), "{err}");
     assert!(!err.contains("beacon.url"), "{err}");
 }
+
+#[test]
+fn beacon_fetch_error_redacts_token_from_url() {
+    let err = beacon::fetch_latest(
+        "http://127.0.0.1:1/?token=TOPSECRET",
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.fetch"), "{err}");
+    assert!(!err.contains("TOPSECRET"), "{err}");
+    assert!(!err.contains("token="), "{err}");
+    assert!(err.contains("127.0.0.1:1"), "{err}");
+}
+
+#[test]
+fn beacon_fetch_error_redacts_path_secret_from_url() {
+    let err = beacon::fetch_round(
+        "https://127.0.0.1:1/PATHSECRET",
+        1,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("beacon.fetch"), "{err}");
+    assert!(!err.contains("PATHSECRET"), "{err}");
+}

@@ -69,7 +69,9 @@ latest round must be within four rounds of the local clock. If the
 expected round cannot be computed from the local clock, the signer
 refuses. A relay can
 withhold data, but it cannot forge the BLS proof; a custom mirror is the
-operator's trust choice. A custom `--beacon-url` must use https. The signer
+operator's trust choice. A custom `--beacon-url` must use https, and fetch
+errors name the scheme and host only, never credentials, path, or query
+from the URL. The signer
 follows no redirects and takes no proxy from the environment, so an operator
 behind a proxy gets no proxy routing for beacon fetches. Plain http is
 accepted only for a literal loopback address, for a local stub. That relay
