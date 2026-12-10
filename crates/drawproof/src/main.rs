@@ -7,6 +7,7 @@ use drawproof_lib::commitment::Commitment;
 use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
 use drawproof_lib::manifest::Manifest;
 use drawproof_lib::{beacon, bundle, keyfile, log, receipt, report};
+use serde::Serialize;
 
 #[derive(Parser)]
 #[command(
@@ -74,6 +75,8 @@ struct Draw {
     timeout: u64,
     #[arg(long, default_value = "bundle.json")]
     out: PathBuf,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -85,6 +88,8 @@ struct Verify {
     required: Option<u64>,
     #[arg(long)]
     allow_unpinned: bool,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -98,6 +103,61 @@ struct Report {
     required: Option<u64>,
     #[arg(long)]
     allow_unpinned: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Serialize)]
+struct VerifyVerdict {
+    verdict: &'static str,
+    policy_applied: bool,
+    policy_signers: Option<u64>,
+    required: u64,
+    receipts_present: u64,
+    timely_receipts: u64,
+    sample_count: u64,
+    commitment_sha256: String,
+    beacon_round: u64,
+    chain: String,
+    n: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RejectedVerdict {
+    verdict: &'static str,
+    policy_applied: bool,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct DrawVerdict {
+    verdict: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bundle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commitment_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beacon_round: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sample_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timely_receipts: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipts_present: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn print_json<T: Serialize>(value: &T) {
+    println!("{}", serde_json::to_string(value).unwrap());
 }
 
 fn main() {
@@ -121,8 +181,26 @@ fn run() -> Result<u8> {
             Ok(0)
         }
         Command::Draw(args) => {
-            draw(args)?;
-            Ok(0)
+            let json = args.json;
+            match draw(args) {
+                Ok(()) => Ok(0),
+                Err(error) if json => {
+                    print_json(&DrawVerdict {
+                        verdict: "failed",
+                        bundle: None,
+                        root: None,
+                        commitment_sha256: None,
+                        beacon_round: None,
+                        sample_count: None,
+                        timely_receipts: None,
+                        receipts_present: None,
+                        required: None,
+                        error: Some(format!("{error:#}")),
+                    });
+                    Ok(1)
+                }
+                Err(error) => Err(error),
+            }
         }
         Command::Verify(args) => verify(args),
         Command::Report(args) => report(args),
@@ -145,6 +223,63 @@ fn parse_signers(values: &[String]) -> Result<Vec<[u8; 32]>> {
 enum CheckedBundle {
     Policy(bundle::VerifiedBundle),
     Unpinned(bundle::UnpinnedBundle),
+}
+
+fn verdict_for(
+    checked: &CheckedBundle,
+    verdict: &'static str,
+    report: Option<String>,
+    error: Option<String>,
+) -> VerifyVerdict {
+    let (chain, commitment_sha256, n, sample_count, beacon_round, timely, present, required, signers) =
+        match checked {
+            CheckedBundle::Policy(verified) => (
+                &verified.chain,
+                &verified.commitment_sha256,
+                verified.commitment.n,
+                verified.sample_count,
+                verified.beacon_round,
+                verified.timely_receipts,
+                verified.receipts_present,
+                verified.required,
+                Some(verified.policy_signers),
+            ),
+            CheckedBundle::Unpinned(verified) => (
+                &verified.chain,
+                &verified.commitment_sha256,
+                verified.commitment.n,
+                verified.sample_count,
+                verified.beacon_round,
+                verified.timely_receipts,
+                verified.receipts_present,
+                verified.required,
+                None,
+            ),
+        };
+    VerifyVerdict {
+        verdict,
+        policy_applied: matches!(checked, CheckedBundle::Policy(_)),
+        policy_signers: signers,
+        required,
+        receipts_present: present,
+        timely_receipts: timely,
+        sample_count,
+        commitment_sha256: commitment_sha256.clone(),
+        beacon_round,
+        chain: chain.clone(),
+        n,
+        report,
+        error,
+    }
+}
+
+fn rejected_json(error: &anyhow::Error) -> u8 {
+    print_json(&RejectedVerdict {
+        verdict: "rejected",
+        policy_applied: false,
+        error: format!("{error:#}"),
+    });
+    1
 }
 
 fn verify_bundle(
@@ -290,19 +425,54 @@ fn draw(args: Draw) -> Result<()> {
     let built = bundle::build(&manifest, &commitment, &beacon, receipts, args.required)?;
     let verified = bundle::verify_unpinned(&built)?;
     built.save(&args.out)?;
-    println!("bundle: {}", args.out.display());
-    println!("root: {}", verified.commitment.root);
-    println!("beacon round: {}", verified.beacon_round);
-    println!("sample: {}", verified.sample_count);
-    println!(
-        "receipts: {} timely, {} present, {} required",
-        verified.timely_receipts, verified.receipts_present, verified.required
-    );
+    if args.json {
+        print_json(&DrawVerdict {
+            verdict: "drawn",
+            bundle: Some(args.out.display().to_string()),
+            root: Some(verified.commitment.root.clone()),
+            commitment_sha256: Some(verified.commitment_sha256.clone()),
+            beacon_round: Some(verified.beacon_round),
+            sample_count: Some(verified.sample_count),
+            timely_receipts: Some(verified.timely_receipts),
+            receipts_present: Some(verified.receipts_present),
+            required: Some(verified.required),
+            error: None,
+        });
+    } else {
+        println!("bundle: {}", args.out.display());
+        println!("root: {}", verified.commitment.root);
+        println!("beacon round: {}", verified.beacon_round);
+        println!("sample: {}", verified.sample_count);
+        println!(
+            "receipts: {} timely, {} present, {} required",
+            verified.timely_receipts, verified.receipts_present, verified.required
+        );
+    }
     Ok(())
 }
 
 fn verify(args: Verify) -> Result<u8> {
-    let checked = verify_bundle(&args.bundle, &args.signers, args.required)?;
+    let checked = match verify_bundle(&args.bundle, &args.signers, args.required) {
+        Ok(checked) => checked,
+        Err(error) if args.json => return Ok(rejected_json(&error)),
+        Err(error) => return Err(error),
+    };
+    if args.json {
+        let (verdict, error, code) = match &checked {
+            CheckedBundle::Policy(_) => ("verified", None, 0),
+            CheckedBundle::Unpinned(_) if args.allow_unpinned => ("unpinned", None, 0),
+            CheckedBundle::Unpinned(_) => (
+                "no_policy",
+                Some(
+                    "policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only check"
+                        .to_string(),
+                ),
+                3,
+            ),
+        };
+        print_json(&verdict_for(&checked, verdict, None, error));
+        return Ok(code);
+    }
     match &checked {
         CheckedBundle::Policy(_) => println!("bundle is valid under the supplied signer policy"),
         CheckedBundle::Unpinned(_) => {
@@ -360,7 +530,47 @@ fn verify(args: Verify) -> Result<u8> {
 }
 
 fn report(args: Report) -> Result<u8> {
-    let checked = verify_bundle(&args.bundle, &args.signers, args.required)?;
+    let checked = match verify_bundle(&args.bundle, &args.signers, args.required) {
+        Ok(checked) => checked,
+        Err(error) if args.json => return Ok(rejected_json(&error)),
+        Err(error) => return Err(error),
+    };
+    if args.json {
+        return match &checked {
+            CheckedBundle::Policy(verified) => {
+                std::fs::write(&args.out, report::html(verified))?;
+                print_json(&verdict_for(
+                    &checked,
+                    "verified",
+                    Some(args.out.display().to_string()),
+                    None,
+                ));
+                Ok(0)
+            }
+            CheckedBundle::Unpinned(_) if !args.allow_unpinned => {
+                print_json(&verdict_for(
+                    &checked,
+                    "no_policy",
+                    None,
+                    Some(
+                        "policy.required: no signer policy supplied; pass --signer HEX or --allow-unpinned for a local-only report"
+                            .to_string(),
+                    ),
+                ));
+                Ok(3)
+            }
+            CheckedBundle::Unpinned(unpinned) => {
+                std::fs::write(&args.out, report::html_unpinned(unpinned))?;
+                print_json(&verdict_for(
+                    &checked,
+                    "unpinned",
+                    Some(args.out.display().to_string()),
+                    None,
+                ));
+                Ok(0)
+            }
+        };
+    }
     match &checked {
         CheckedBundle::Policy(verified) => {
             std::fs::write(&args.out, report::html(verified))?;

@@ -494,6 +494,7 @@ dependencies = [
  "drawproof-lib",
  "hex",
  "predicates",
+ "serde",
  "serde_json",
  "tempfile",
  "tiny_http",

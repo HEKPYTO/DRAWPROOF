@@ -395,6 +395,245 @@ fn draw_signer_key_and_env_conflict_exits_2() {
         .stderr(contains("--signer-key-env"));
 }
 
+fn stdout_json(output: &std::process::Output) -> Value {
+    assert!(
+        output.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn public_hex(key: &Path) -> String {
+    hex::encode(keyfile::load(key).unwrap().1.verifying_key().to_bytes())
+}
+
+#[test]
+fn verify_json_verified_policy_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let public = public_hex(&key);
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "verify",
+            "--json",
+            bundle.to_str().unwrap(),
+            "--signer",
+            &public,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("verified"));
+    assert_eq!(value["policy_applied"], json!(true));
+    assert_eq!(value["policy_signers"], json!(1));
+    assert_eq!(value["required"], json!(1));
+    assert_eq!(value["receipts_present"], json!(1));
+    assert_eq!(value["timely_receipts"], json!(1));
+    assert_eq!(value["sample_count"], json!(5));
+    assert_eq!(value["beacon_round"], json!(34_230_594));
+    assert_eq!(value["n"], json!(10));
+    assert_eq!(value["commitment_sha256"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn verify_json_unpinned_pass_policy_not_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "verify",
+            "--json",
+            bundle.to_str().unwrap(),
+            "--allow-unpinned",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("unpinned"));
+    assert_eq!(value["policy_applied"], json!(false));
+    assert_eq!(value["policy_signers"], Value::Null);
+    assert_eq!(value["sample_count"], json!(5));
+    assert_eq!(value["beacon_round"], json!(34_230_594));
+}
+
+#[test]
+fn verify_json_no_policy_exits_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args(["verify", "--json", bundle.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("no_policy"));
+    assert_eq!(value["policy_applied"], json!(false));
+    assert_eq!(value["policy_signers"], Value::Null);
+    assert_eq!(value["sample_count"], json!(5));
+    assert!(value["error"].as_str().unwrap().contains("policy.required"));
+}
+
+#[test]
+fn verify_json_rejected_tampered_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let mut value: Value = serde_json::from_slice(&fs::read(&bundle).unwrap()).unwrap();
+    value["commitment"]["nonce"] = json!("00");
+    let bad = dir.path().join("tampered.json");
+    fs::write(&bad, serde_json::to_vec(&value).unwrap()).unwrap();
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args(["verify", "--json", bad.to_str().unwrap(), "--allow-unpinned"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("rejected"));
+    assert_eq!(value["policy_applied"], json!(false));
+    assert!(value["error"].as_str().unwrap().contains("commitment.nonce"));
+}
+
+#[test]
+fn report_json_verified_writes_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let public = public_hex(&key);
+    let report = dir.path().join("report.html");
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "report",
+            "--json",
+            bundle.to_str().unwrap(),
+            "--out",
+            report.to_str().unwrap(),
+            "--signer",
+            &public,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("verified"));
+    assert_eq!(value["policy_applied"], json!(true));
+    assert_eq!(value["report"], json!(report.to_str().unwrap()));
+    assert!(report.exists());
+}
+
+#[test]
+fn report_json_no_policy_exits_3_without_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let report = dir.path().join("report.html");
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "report",
+            "--json",
+            bundle.to_str().unwrap(),
+            "--out",
+            report.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("no_policy"));
+    assert_eq!(value["policy_applied"], json!(false));
+    assert!(value["error"].as_str().unwrap().contains("policy.required"));
+    assert!(!report.exists());
+}
+
+#[test]
+fn draw_json_drawn_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = dir.path().join("bundle.json");
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "draw",
+            "--json",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--k",
+            "5",
+            "--signer-key",
+            key.to_str().unwrap(),
+            "--beacon-url",
+            &url,
+            "--timeout",
+            "10",
+            "--out",
+            bundle.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("drawn"));
+    assert_eq!(value["bundle"], json!(bundle.to_str().unwrap()));
+    assert_eq!(value["sample_count"], json!(5));
+    assert_eq!(value["beacon_round"], json!(34_230_594));
+    assert_eq!(value["receipts_present"], json!(1));
+    assert_eq!(value["timely_receipts"], json!(1));
+    assert_eq!(value["required"], json!(1));
+    assert_eq!(value["commitment_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(value["root"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn draw_json_failure_is_failed_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "draw",
+            "--json",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--k",
+            "5",
+            "--beacon-url",
+            "http://127.0.0.1:1",
+            "--out",
+            dir.path().join("bundle.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("failed"));
+    assert!(value["error"].as_str().unwrap().contains("signer"));
+}
+
 #[test]
 fn draw_requires_a_signer_or_receipt() {
     let dir = tempfile::tempdir().unwrap();
