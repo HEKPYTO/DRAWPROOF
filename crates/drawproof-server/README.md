@@ -9,6 +9,23 @@ append-only hash-chained log and appends to it before signing a receipt.
 cargo install --path . --locked
 ```
 
+## Trust boundary: local-only signer
+
+`drawproof-server` is a one-shot local command line tool. It opens no
+network port, serves no requests, and runs once per invocation. It has
+no caller authentication, no caller identity, no authorization check, and
+no rate limiting. Anyone who can run the binary as the signer key owner
+can have any well-formed commitment signed, subject only to the beacon
+timeliness guards and to the optional commitment policy below.
+
+Never expose this binary directly as a network service. If an operator
+wraps the signer in a network service, the wrapper owns caller
+authentication, authorization, rate limiting, request size limits, and
+audit logging of who submitted what. The binary cannot tell who handed
+it a commitment file. A receipt proves that the signer key signed a
+commitment hash at a beacon round and that the honest signer logged the
+commitment hash first. It does not prove who requested the signing.
+
 ## Sign a commitment
 
 ```sh
@@ -20,17 +37,24 @@ drawproof-server sign --key signer.key --commitment commitment.json --log signer
 1. Loads the key from a file or the environment and rejects
    group- or world-accessible modes and a wrong file owner on Unix.
 2. Parses and validates the commitment.
-3. Fetches and verifies the latest drand quicknet beacon.
-4. Refuses when the selection round is published, including a direct check that
+3. When `--commitment-policy` is given, loads the policy file and checks
+   the commitment against it. A missing or malformed policy refuses here.
+   A commitment the policy does not allow refuses here too, before any
+   beacon fetch and before the log lock, so a policy refusal writes no log
+   entry, no receipt, and no lock directory. Without the flag this step
+   does not run and the signer accepts any well-formed commitment that
+   passes the later guards.
+4. Fetches and verifies the latest drand quicknet beacon.
+5. Refuses when the selection round is published, including a direct check that
    the round is not yet fetchable, and refuses when the latest round predates
    the commitment round. Refusals happen before the log is touched, so a
    refused signing writes no log entry and no receipt.
-5. Takes the log lock (a `signer.log.lock` directory beside the log; signing
+6. Takes the log lock (a `signer.log.lock` directory beside the log; signing
    waits up to five seconds for it and then refuses).
-6. Reads and validates the whole log chain and scans it for the commitment
+7. Reads and validates the whole log chain and scans it for the commitment
    hash. A partial last line or any chain break refuses signing and leaves
    the log unchanged. Signing never repairs a corrupt log.
-7. Appends the entry for a new commitment hash, syncs the log file and its
+8. Appends the entry for a new commitment hash, syncs the log file and its
    directory, and only then signs the receipt and writes it. For a hash
    already in the log, the signer writes no new entry and reissues a receipt
    against the existing entry. A crash after the append step leaves an
@@ -51,6 +75,51 @@ lag residual is unchanged by the log.
 
 Exit codes: `0` on success, `1` on refusal, corrupt or locked log, or input
 failure, and `2` on a usage error such as a missing `--log`.
+
+### Commitment policy
+
+`--commitment-policy` restricts which commitments the honest signer will
+sign. The signer owner writes the policy file. Its format is one JSON
+object:
+
+```json
+{
+  "allow_roots": ["<64 lowercase hex commitment root>"],
+  "allow_commitment_sha256": ["<64 lowercase hex commitment sha256>"]
+}
+```
+
+Either list may be omitted. At least one list must be present and
+nonempty. A present list must not be empty. Unknown fields refuse.
+Every entry must be 64 lowercase hex characters, and duplicate entries
+within one list refuse. The file is capped at 4 KiB, the same document
+cap as keyfiles and commitments, so a policy holds roughly 60 entries.
+Rotate the policy file with the signer key and log when a signing window
+ends.
+
+A commitment is allowed when its root is in `allow_roots` or when its
+commitment sha256 is in `allow_commitment_sha256`. The sha256 is the
+hash of the canonical commitment bytes, the same value the receipt binds
+as `commitment_sha256`. Example:
+
+```sh
+drawproof-server sign --key signer.key --commitment commitment.json --commitment-policy policy.json --log signer.log --out receipt.json
+```
+
+The policy is an allowlist operated by the signer owner. It is not
+caller authentication. Anyone who can run the local binary with the key
+and the policy file can still request signing for a listed root or hash.
+The policy stops the honest signer from signing unlisted commitments
+through mistakes or through a buggy wrapper in front of it. It does not
+identify requesters, and it does not replace wrapper authentication,
+authorization, rate limiting, or audit logging.
+
+Without `--commitment-policy`, the signer keeps its previous behaviour
+and signs any well-formed commitment that passes the beacon guards.
+Treat a signer run without a policy as a trusted local tool only.
+
+The `audit` command takes no policy flag. Audit is read-only over the
+log, signs nothing, and a policy cannot change its result.
 
 ## Audit a log
 
