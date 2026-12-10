@@ -33,6 +33,12 @@ drawproof verify bundle.json --signer <public-key-a> --signer <public-key-b> --r
 
 `keygen` prints the public key. The private key stays in the key file.
 
+`draw` can take the local signer key from an environment variable instead of
+a file: `--signer-key-env <VAR>` (alias `--key-env`) holds the full keyfile
+JSON text, conflicts with `--signer-key`, and validates exactly like the
+file path. Errors name the variable and never print its value. The same
+flag pattern (`--key-env`) works on `drawproof-server sign` and `audit`.
+
 ## Quick start
 
 ```sh

@@ -12,7 +12,7 @@ Core library behind the `drawproof` and `drawproof-server` binaries.
 | `derive` | Rejection-sampled indices from beacon randomness, root, `n`, and `k` |
 | `receipt` | Ed25519 receipt message, signing, verification, commitment binding |
 | `log` | Per-signer append-only hash-chained log: genesis, entry and head hashes, head signing, snapshot checks, chain audit |
-| `keyfile` | Mode-0600 signer key generation and loading |
+| `keyfile` | Mode-0600 signer key generation, loading from file or environment, seed wiping |
 | `beacon` | Pinned quicknet chain, relay fetch, BLS verification, round wait |
 | `bundle` | Build, serialize, and verify the complete receipt bundle |
 | `report` | Self-contained HTML audit report with escaped fields |
@@ -103,6 +103,20 @@ error names the failed field. No network call occurs.
 Input caps: bundles and manifests 64 MiB; key files, commitments, and receipts
 4 KiB. The bundle cap bounds the sample and proof work a hostile file can
 request.
+
+## Signer keys
+
+`keyfile::load` reads a mode-0600 keyfile and refuses group- or
+world-accessible files and, on Unix, files owned by a uid other than the
+effective uid. `keyfile::load_from_env` reads the same keyfile JSON from a
+named environment variable under the same cap and validation; errors name
+the variable and never echo its value. Decoded seed copies held by this
+crate, the file and serialized buffers, and the keyfile secret string are
+wiped after use. The ed25519-dalek signing key keeps its own copy of the
+seed while it lives and expands further copies during signing; the host must
+protect process memory accordingly. Rotation, revocation by allowlist
+removal, and compromise response are operator procedures; see the
+`drawproof-server` README.
 
 ## Resource ceilings
 

@@ -54,7 +54,11 @@ drawproof report bundle.json --out report.html --allow-unpinned
 
 `draw` waits for the two-round drand delay, about six to nine seconds. The
 bundle contains everything the verifier needs. `signer.key` is written with mode
-0600 and is ignored by git.
+0600 and is ignored by git. A signer key can also be supplied from an
+environment variable (`--key-env` on the server, `--signer-key-env` on
+`draw`) holding the keyfile JSON; rotation, revocation by allowlist removal,
+and compromise response are covered in the
+[signer key custody notes](crates/drawproof-server/README.md#keys).
 
 The quick start signs locally, so `verify` without `--signer` checks internal
 consistency and exits 3; `--allow-unpinned` opts into a local-only exit 0. For
