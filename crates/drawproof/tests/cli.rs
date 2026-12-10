@@ -569,6 +569,38 @@ fn report_json_no_policy_exits_3_without_report() {
 }
 
 #[test]
+fn report_json_unpinned_writes_local_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = draw(dir.path(), &manifest, &key, &url);
+    let report = dir.path().join("report.html");
+    let output = Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "report",
+            "--json",
+            bundle.to_str().unwrap(),
+            "--out",
+            report.to_str().unwrap(),
+            "--allow-unpinned",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let value = stdout_json(&output);
+    assert_eq!(value["verdict"], json!("unpinned"));
+    assert_eq!(value["policy_applied"], json!(false));
+    assert_eq!(value["policy_signers"], Value::Null);
+    assert_eq!(value["report"], json!(report.to_str().unwrap()));
+    let html = fs::read_to_string(report).unwrap();
+    assert!(html.contains("Internally consistent."));
+    assert!(html.contains("not supplied"));
+    assert!(!html.contains("Verified."));
+}
+
+#[test]
 fn draw_json_drawn_summary() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());
