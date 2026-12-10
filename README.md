@@ -200,8 +200,9 @@ job.
 
 ## Reproducible release build
 
-The release artifact is built from the tag at the fixed path
-`/tmp/drawproof-release` with fixed Cargo and rustup homes:
+The release artifact is built from the tag in a private `mktemp -d`
+directory with `--remap-path-prefix` set to `/build`, fixed Cargo and
+rustup homes inside that root, and artifacts copied to `dist/`:
 
 ```sh
 ./scripts/release-build.sh v0.1.0
@@ -212,8 +213,9 @@ source before building, and writes SHA-256 sums for `drawproof` and
 `drawproof-server` to `SHA256SUMS` beside the binaries (the same lines are
 printed). Set `RELEASE_SIGNING_KEY` to a GPG private key file kept outside
 the repository to also produce `SHA256SUMS.asc`; without it the script
-warns that the release is not signed. Rebuild the same tag at that path to
-reproduce the hashes. The tag CI job builds twice and compares the sums.
+warns that the release is not signed. Rebuild the same tag in a fresh
+private root to reproduce the hashes. The tag CI job builds twice and
+compares the sums.
 See [`scripts/README.md`](scripts/README.md).
 
 ## Documentation
@@ -223,7 +225,7 @@ See [`scripts/README.md`](scripts/README.md).
 - [`crates/drawproof-server/README.md`](crates/drawproof-server/README.md): receipt signer.
 - [`examples/README.md`](examples/README.md): manifest format and synthetic example.
 - [`fixtures/README.md`](fixtures/README.md): pinned quicknet beacon fixtures.
-- [`scripts/README.md`](scripts/README.md): fixed-path release build.
+- [`scripts/README.md`](scripts/README.md): private-temp release build.
 
 ## License
 

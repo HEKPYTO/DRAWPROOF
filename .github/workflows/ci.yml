@@ -64,9 +64,9 @@ jobs:
       - name: Build twice and compare sums
         run: |
           ./scripts/release-build.sh "${{ github.ref_name }}"
-          cp /tmp/drawproof-release/target/release/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.first"
+          cp dist/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.first"
           ./scripts/release-build.sh "${{ github.ref_name }}"
-          diff "$RUNNER_TEMP/SHA256SUMS.first" /tmp/drawproof-release/target/release/SHA256SUMS
+          diff "$RUNNER_TEMP/SHA256SUMS.first" dist/SHA256SUMS
 
   audit:
     runs-on: ubuntu-latest
