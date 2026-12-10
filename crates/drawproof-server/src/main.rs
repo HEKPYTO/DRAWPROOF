@@ -29,8 +29,10 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Sign {
-    #[arg(long)]
-    key: PathBuf,
+    #[arg(long, required_unless_present = "key_env")]
+    key: Option<PathBuf>,
+    #[arg(long, conflicts_with = "key", required_unless_present = "key")]
+    key_env: Option<String>,
     #[arg(long)]
     commitment: PathBuf,
     #[arg(long, default_value = beacon::DEFAULT_URL)]
@@ -45,8 +47,10 @@ struct Sign {
 
 #[derive(clap::Args)]
 struct Audit {
-    #[arg(long)]
-    key: PathBuf,
+    #[arg(long, required_unless_present = "key_env")]
+    key: Option<PathBuf>,
+    #[arg(long, conflicts_with = "key", required_unless_present = "key")]
+    key_env: Option<String>,
     #[arg(long)]
     log: PathBuf,
     #[arg(long)]
@@ -169,7 +173,11 @@ fn append_entry(log_path: &Path, entry: &LogEntry) -> Result<()> {
 }
 
 fn sign(args: Sign) -> Result<()> {
-    let (name, key) = keyfile::load(&args.key)?;
+    let (name, key) = match (&args.key, &args.key_env) {
+        (Some(path), None) => keyfile::load(path)?,
+        (None, Some(var)) => keyfile::load_from_env(var)?,
+        _ => bail!("provide exactly one of --key and --key-env"),
+    };
     let bytes = read_capped(&args.commitment, MAX_DOCUMENT_BYTES, "commitment")?;
     let commitment: Commitment =
         serde_json::from_slice(&bytes).context("commitment: invalid JSON")?;
@@ -234,7 +242,11 @@ fn sign(args: Sign) -> Result<()> {
 }
 
 fn audit(args: Audit) -> Result<()> {
-    let (name, key) = keyfile::load(&args.key)?;
+    let (name, key) = match (&args.key, &args.key_env) {
+        (Some(path), None) => keyfile::load(path)?,
+        (None, Some(var)) => keyfile::load_from_env(var)?,
+        _ => bail!("provide exactly one of --key and --key-env"),
+    };
     let public_key = key.verifying_key().to_bytes();
     let entries = read_entries(&args.log, &name, &public_key, false)?;
     let head = match &args.head {

@@ -60,6 +60,8 @@ struct Draw {
     k: u64,
     #[arg(long)]
     signer_key: Option<PathBuf>,
+    #[arg(long = "signer-key-env", alias = "key-env", conflicts_with = "signer_key")]
+    signer_key_env: Option<String>,
     #[arg(long = "receipt")]
     receipts: Vec<PathBuf>,
     #[arg(long)]
@@ -203,8 +205,8 @@ fn commit(args: Commit) -> Result<()> {
 }
 
 fn draw(args: Draw) -> Result<()> {
-    if args.signer_key.is_none() && args.receipts.is_empty() {
-        bail!("provide --signer-key or at least one --receipt");
+    if args.signer_key.is_none() && args.signer_key_env.is_none() && args.receipts.is_empty() {
+        bail!("provide --signer-key, --signer-key-env, or at least one --receipt");
     }
     let manifest = Manifest::load(&args.manifest)?;
     let timeout = Duration::from_secs(args.timeout);
@@ -239,15 +241,21 @@ fn draw(args: Draw) -> Result<()> {
         let bytes = read_capped(path, MAX_DOCUMENT_BYTES, "receipt")?;
         receipts.push(serde_json::from_slice::<receipt::Receipt>(&bytes)?);
     }
-    let available = receipts.len() as u64 + u64::from(args.signer_key.is_some());
+    let available =
+        receipts.len() as u64 + u64::from(args.signer_key.is_some() || args.signer_key_env.is_some());
     if args.required == 0 || args.required > available {
         bail!(
             "bundle.required: need {} receipts, have {available}",
             args.required
         );
     }
-    if let Some(path) = &args.signer_key {
-        let (name, key) = keyfile::load(path)?;
+    let local_key = match (&args.signer_key, &args.signer_key_env) {
+        (Some(path), None) => Some(keyfile::load(path)?),
+        (None, Some(var)) => Some(keyfile::load_from_env(var)?),
+        (None, None) => None,
+        (Some(_), Some(_)) => bail!("provide only one of --signer-key and --signer-key-env"),
+    };
+    if let Some((name, key)) = local_key {
         let latest = beacon::fetch_latest(&args.beacon_url, timeout)?;
         let selection = commitment
             .round

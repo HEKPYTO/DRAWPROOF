@@ -113,6 +113,45 @@ pub fn load(path: &Path) -> Result<(String, SigningKey)> {
     result
 }
 
+pub fn load_from_env(var: &str) -> Result<(String, SigningKey)> {
+    if var.is_empty() {
+        return Err(field(
+            "keyfile.env",
+            "environment variable name must not be empty",
+        ));
+    }
+    let value = std::env::var(var).map_err(|error| match error {
+        std::env::VarError::NotPresent => field(
+            "keyfile.env",
+            format!("environment variable {var} is not set"),
+        ),
+        std::env::VarError::NotUnicode(_) => field(
+            "keyfile.env",
+            format!("environment variable {var} is not valid Unicode"),
+        ),
+    })?;
+    if value.trim().is_empty() {
+        return Err(field(
+            "keyfile.env",
+            format!("environment variable {var} must not be empty"),
+        ));
+    }
+    let mut data = value.into_bytes();
+    if data.len() as u64 > files::MAX_DOCUMENT_BYTES {
+        util::zeroize_bytes(&mut data);
+        return Err(field(
+            "keyfile.env",
+            format!(
+                "environment variable {var} exceeds {} bytes",
+                files::MAX_DOCUMENT_BYTES
+            ),
+        ));
+    }
+    let result = parse_key(&data);
+    util::zeroize_bytes(&mut data);
+    result
+}
+
 fn parse_key(data: &[u8]) -> Result<(String, SigningKey)> {
     let mut key: KeyFile = serde_json::from_slice(data)
         .map_err(|error| field("keyfile", format!("invalid JSON: {error}")))?;

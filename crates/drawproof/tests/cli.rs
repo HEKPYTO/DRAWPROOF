@@ -334,6 +334,68 @@ fn commit_writes_bound_commitment() {
 }
 
 #[test]
+fn draw_from_env_signer_matches_file_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    let url = mock_beacon(34_230_592, &[34_230_594], 3);
+    let bundle = dir.path().join("bundle.json");
+    Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "draw",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--k",
+            "5",
+            "--signer-key-env",
+            "DRAWPROOF_TEST_DRAWER_KEY",
+            "--beacon-url",
+            &url,
+            "--timeout",
+            "10",
+            "--out",
+            bundle.to_str().unwrap(),
+        ])
+        .env(
+            "DRAWPROOF_TEST_DRAWER_KEY",
+            fs::read_to_string(&key).unwrap(),
+        )
+        .assert()
+        .success();
+    let value: Value = serde_json::from_slice(&fs::read(&bundle).unwrap()).unwrap();
+    let public = hex::encode(keyfile::load(&key).unwrap().1.verifying_key().to_bytes());
+    assert_eq!(value["receipts"][0]["public_key"], json!(public));
+}
+
+#[test]
+fn draw_signer_key_and_env_conflict_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write_manifest(dir.path());
+    let key = keygen(dir.path(), "server-a");
+    Command::cargo_bin("drawproof")
+        .unwrap()
+        .args([
+            "draw",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--k",
+            "5",
+            "--signer-key",
+            key.to_str().unwrap(),
+            "--signer-key-env",
+            "DRAWPROOF_TEST_DRAWER_KEY",
+            "--beacon-url",
+            "http://127.0.0.1:1",
+            "--out",
+            dir.path().join("bundle.json").to_str().unwrap(),
+        ])
+        .assert()
+        .code(2)
+        .stderr(contains("--signer-key-env"));
+}
+
+#[test]
 fn draw_requires_a_signer_or_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = write_manifest(dir.path());

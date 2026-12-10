@@ -158,6 +158,114 @@ fn sign_returns_a_bound_receipt() {
 }
 
 #[test]
+fn sign_from_env_matches_file_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let file_out = dir.path().join("receipt-file.json");
+    let file_log = dir.path().join("signer-file.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &file_out, &file_log)
+        .assert()
+        .success();
+    let env_out = dir.path().join("receipt-env.json");
+    let env_log = dir.path().join("signer-env.log");
+    let url = mock_latest(34_230_592, 2);
+    let contents = fs::read_to_string(&key).unwrap();
+    sign_env_cmd(
+        "DRAWPROOF_TEST_SIGNER_KEY",
+        &commitment,
+        &url,
+        &env_log,
+        &env_out,
+    )
+    .env("DRAWPROOF_TEST_SIGNER_KEY", &contents)
+    .assert()
+    .success();
+    let file_receipt: Value = serde_json::from_slice(&fs::read(&file_out).unwrap()).unwrap();
+    let env_receipt: Value = serde_json::from_slice(&fs::read(&env_out).unwrap()).unwrap();
+    assert_eq!(env_receipt["signature"], file_receipt["signature"]);
+    assert_eq!(env_receipt["public_key"], file_receipt["public_key"]);
+
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "audit",
+            "--key-env",
+            "DRAWPROOF_TEST_SIGNER_KEY",
+            "--log",
+            env_log.to_str().unwrap(),
+        ])
+        .env("DRAWPROOF_TEST_SIGNER_KEY", &contents)
+        .assert()
+        .success();
+}
+
+#[test]
+fn sign_key_and_key_env_conflict_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--key-env",
+            "DRAWPROOF_TEST_SIGNER_KEY",
+            "--commitment",
+            dir.path().join("commitment.json").to_str().unwrap(),
+            "--log",
+            dir.path().join("signer.log").to_str().unwrap(),
+            "--out",
+            dir.path().join("receipt.json").to_str().unwrap(),
+        ])
+        .assert()
+        .code(2)
+        .stderr(contains("--key-env"));
+}
+
+#[test]
+fn sign_from_env_errors_name_var_without_echoing_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let commitment = dir.path().join("commitment.json");
+    let log_path = dir.path().join("signer.log");
+    let out = dir.path().join("receipt.json");
+    let url = "http://127.0.0.1:1";
+
+    let missing = "DRAWPROOF_TEST_SIGNER_KEY_MISSING";
+    let output = sign_env_cmd(missing, &commitment, url, &log_path, &out)
+        .env_remove(missing)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(missing), "{stderr}");
+    assert!(stderr.contains("is not set"), "{stderr}");
+
+    let empty_var = "DRAWPROOF_TEST_SIGNER_KEY_EMPTY";
+    let output = sign_env_cmd(empty_var, &commitment, url, &log_path, &out)
+        .env(empty_var, "")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(empty_var), "{stderr}");
+    assert!(stderr.contains("must not be empty"), "{stderr}");
+
+    let marker = "zz-malformed-value-9f27zz";
+    let bad_var = "DRAWPROOF_TEST_SIGNER_KEY_MALFORMED";
+    let output = sign_env_cmd(bad_var, &commitment, url, &log_path, &out)
+        .env(bad_var, marker)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("keyfile"), "{stderr}");
+    assert!(!stderr.contains(marker), "{stderr}");
+}
+
+#[test]
 fn sign_refuses_after_the_selection_round_exists() {
     let dir = tempfile::tempdir().unwrap();
     let key = write_key(dir.path());
@@ -204,6 +312,26 @@ fn read_entries(path: &Path) -> Vec<log::LogEntry> {
 
 fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sign_env_cmd(var: &str, commitment: &Path, url: &str, log_path: &Path, out: &Path) -> Command {
+    let mut command = Command::cargo_bin("drawproof-server").unwrap();
+    command.args([
+        "sign",
+        "--key-env",
+        var,
+        "--commitment",
+        commitment.to_str().unwrap(),
+        "--beacon-url",
+        url,
+        "--timeout",
+        "10",
+        "--log",
+        log_path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    command
 }
 
 fn sign_cmd(key: &Path, commitment: &Path, url: &str, out: &Path, log_path: &Path) -> Command {
