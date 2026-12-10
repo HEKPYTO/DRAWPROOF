@@ -816,7 +816,9 @@ fn sign_with_policy_rejects_malformed_policy() {
     let key = write_key(dir.path());
     let commitment = write_commitment(dir.path(), 34_230_592);
     let root = hex_bytes(&[1u8; 32]);
-    let cases: [(&str, String); 5] = [
+    let missing = dir.path().join("missing.json");
+    assert_policy_refuses(dir.path(), &key, &commitment, &missing, "missing-file");
+    let cases: [(&str, String); 6] = [
         ("bad-json", "{not json".to_string()),
         ("unknown-field", format!("{{\"roots\":[\"{root}\"]}}")),
         ("short-hex", "{\"allow_roots\":[\"abcd\"]}".to_string()),
@@ -827,6 +829,10 @@ fn sign_with_policy_rejects_malformed_policy() {
         (
             "duplicate-entry",
             format!("{{\"allow_roots\":[\"{root}\",\"{root}\"]}}"),
+        ),
+        (
+            "oversized",
+            format!("{{\"allow_roots\":[\"{root}\"]}} {}", " ".repeat(4096)),
         ),
     ];
     for (stem, body) in cases {

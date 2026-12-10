@@ -8,9 +8,6 @@ use crate::error::{Result, field};
 use crate::files::{self, MAX_DOCUMENT_BYTES};
 use crate::util;
 
-/// Allowlist a signer owner configures for one signing window. This is
-/// not caller authentication: anyone who can run the signer binary with
-/// this file can request signing for a listed commitment.
 pub struct CommitmentPolicy {
     allow_roots: HashSet<[u8; 32]>,
     allow_commitment_sha256: HashSet<[u8; 32]>,
