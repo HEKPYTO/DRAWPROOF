@@ -193,8 +193,9 @@ cargo build --release --locked
 pre-commit install
 ```
 
-CI runs format, clippy with warnings denied, the full test suite, the markdown
-policy, a release build, and a gitleaks secret scan with full history. The
+CI runs format, clippy with warnings denied, the full test suite, an MSRV
+job at Rust 1.92, the markdown policy, a release build, and a gitleaks
+secret scan with full history. The
 ignored test fetches a live quicknet beacon and runs on demand or on the nightly
 job.
 
@@ -217,6 +218,25 @@ warns that the release is not signed. Rebuild the same tag in a fresh
 private root to reproduce the hashes. The tag CI job builds twice and
 compares the sums.
 See [`scripts/README.md`](scripts/README.md).
+
+## Release
+
+The workspace version in `Cargo.toml` is the release version. The git tag
+is `vX.Y.Z` with the same number.
+
+1. Start from a clean, tested tree on the pinned toolchain.
+2. Run `./scripts/release-build.sh vX.Y.Z`. The script tests the tagged
+   source, builds both binaries in a private temporary directory, and
+   copies them with `SHA256SUMS` to `dist/` (set `RELEASE_OUT` to choose
+   another directory). Set `RELEASE_SIGNING_KEY` to also produce
+   `SHA256SUMS.asc`.
+3. Write the release notes in the maintainer-local notes file
+   (gitignored, never committed), grouped as Added, Changed, Fixed,
+   Removed, and Breaking, with PR or issue references. The file stays
+   local: only `README.md` and `LICENSE` are tracked markdown, and there
+   is no changelog file.
+4. On release approval, push the tag and publish the notes as the GitHub
+   release body for that tag.
 
 ## Documentation
 
