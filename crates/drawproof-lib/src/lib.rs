@@ -1,6 +1,7 @@
 pub mod beacon;
 pub mod bundle;
 pub mod commitment;
+pub mod commitment_policy;
 pub mod derive;
 pub mod error;
 pub mod files;

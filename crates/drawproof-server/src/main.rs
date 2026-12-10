@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use drawproof_lib::commitment::Commitment;
 use drawproof_lib::files::{MAX_DOCUMENT_BYTES, read_capped};
 use drawproof_lib::log::{self, LogEntry, LogHead};
-use drawproof_lib::{beacon, keyfile, receipt};
+use drawproof_lib::{beacon, commitment_policy, keyfile, receipt};
 
 #[derive(Parser)]
 #[command(
@@ -35,6 +35,8 @@ struct Sign {
     key_env: Option<String>,
     #[arg(long)]
     commitment: PathBuf,
+    #[arg(long)]
+    commitment_policy: Option<PathBuf>,
     #[arg(long, default_value = beacon::DEFAULT_URL)]
     beacon_url: String,
     #[arg(long, default_value_t = 120)]
@@ -182,6 +184,12 @@ fn sign(args: Sign) -> Result<()> {
     let commitment: Commitment =
         serde_json::from_slice(&bytes).context("commitment: invalid JSON")?;
     commitment.validate()?;
+    if let Some(policy_path) = &args.commitment_policy {
+        let policy = commitment_policy::CommitmentPolicy::load(policy_path)?;
+        if !policy.allows(&commitment)? {
+            bail!("commitment.policy: commitment is not allowlisted; refuse to sign");
+        }
+    }
     let timeout = Duration::from_secs(args.timeout);
     let latest = beacon::fetch_latest(&args.beacon_url, timeout)?;
     let selection = commitment

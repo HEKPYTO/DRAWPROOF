@@ -605,3 +605,232 @@ fn audit_subcommand_rejects_broken_prev() {
         .failure()
         .stderr(contains("prev_hash"));
 }
+
+fn write_policy(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    path
+}
+
+fn assert_policy_refuses(dir: &Path, key: &Path, commitment: &Path, policy: &Path, stem: &str) {
+    let out = dir.join(format!("{stem}.receipt.json"));
+    let log_path = dir.join(format!("{stem}.log"));
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--commitment-policy",
+            policy.to_str().unwrap(),
+            "--beacon-url",
+            "http://127.0.0.1:1",
+            "--timeout",
+            "10",
+            "--log",
+            log_path.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(contains("commitment.policy"));
+    assert!(!out.exists());
+    assert!(!log_path.exists());
+}
+
+#[test]
+fn sign_with_policy_allows_allowlisted_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let policy = write_policy(
+        dir.path(),
+        "policy.json",
+        &format!("{{\"allow_roots\":[\"{}\"]}}", hex_bytes(&[1u8; 32])),
+    );
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--commitment-policy",
+            policy.to_str().unwrap(),
+            "--beacon-url",
+            &url,
+            "--timeout",
+            "10",
+            "--log",
+            log_path.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    assert!(out.exists());
+    assert_eq!(read_entries(&log_path).len(), 1);
+}
+
+#[test]
+fn sign_with_policy_refuses_unlisted_root_without_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let policy = write_policy(
+        dir.path(),
+        "policy.json",
+        &format!("{{\"allow_roots\":[\"{}\"]}}", hex_bytes(&[9u8; 32])),
+    );
+    assert_policy_refuses(dir.path(), &key, &commitment, &policy, "fresh");
+
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    sign_cmd(&key, &commitment, &url, &out, &log_path)
+        .assert()
+        .success();
+    let before = fs::read(&log_path).unwrap();
+    let reissue_out = dir.path().join("reissue-receipt.json");
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--commitment-policy",
+            policy.to_str().unwrap(),
+            "--beacon-url",
+            "http://127.0.0.1:1",
+            "--timeout",
+            "10",
+            "--log",
+            log_path.to_str().unwrap(),
+            "--out",
+            reissue_out.to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(contains("commitment.policy"));
+    assert!(!reissue_out.exists());
+    assert_eq!(fs::read(&log_path).unwrap(), before);
+}
+
+#[test]
+fn sign_with_policy_allows_allowlisted_commitment_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let bound = Commitment::new([1u8; 32], 10, 3, 34_230_592, [2u8; 32]);
+    let policy = write_policy(
+        dir.path(),
+        "policy.json",
+        &format!(
+            "{{\"allow_commitment_sha256\":[\"{}\"]}}",
+            hex_bytes(&bound.sha256().unwrap())
+        ),
+    );
+    let out = dir.path().join("receipt.json");
+    let log_path = dir.path().join("signer.log");
+    let url = mock_latest(34_230_592, 2);
+    Command::cargo_bin("drawproof-server")
+        .unwrap()
+        .args([
+            "sign",
+            "--key",
+            key.to_str().unwrap(),
+            "--commitment",
+            commitment.to_str().unwrap(),
+            "--commitment-policy",
+            policy.to_str().unwrap(),
+            "--beacon-url",
+            &url,
+            "--timeout",
+            "10",
+            "--log",
+            log_path.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+    assert!(out.exists());
+    assert_eq!(read_entries(&log_path).len(), 1);
+}
+
+#[test]
+fn sign_with_policy_refuses_mismatched_commitment_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let policy = write_policy(
+        dir.path(),
+        "policy.json",
+        &format!(
+            "{{\"allow_commitment_sha256\":[\"{}\"]}}",
+            hex_bytes(&[7u8; 32])
+        ),
+    );
+    assert_policy_refuses(dir.path(), &key, &commitment, &policy, "hash");
+}
+
+#[test]
+fn sign_with_policy_rejects_empty_policy_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let policy = write_policy(dir.path(), "policy.json", "{}");
+    assert_policy_refuses(dir.path(), &key, &commitment, &policy, "empty-object");
+}
+
+#[test]
+fn sign_with_policy_rejects_empty_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let only_empty = write_policy(dir.path(), "only-empty.json", "{\"allow_roots\":[]}");
+    assert_policy_refuses(dir.path(), &key, &commitment, &only_empty, "only-empty");
+    let mixed = write_policy(
+        dir.path(),
+        "mixed-empty.json",
+        &format!(
+            "{{\"allow_roots\":[],\"allow_commitment_sha256\":[\"{}\"]}}",
+            hex_bytes(&[3u8; 32])
+        ),
+    );
+    assert_policy_refuses(dir.path(), &key, &commitment, &mixed, "mixed-empty");
+}
+
+#[test]
+fn sign_with_policy_rejects_malformed_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = write_key(dir.path());
+    let commitment = write_commitment(dir.path(), 34_230_592);
+    let root = hex_bytes(&[1u8; 32]);
+    let cases: [(&str, String); 5] = [
+        ("bad-json", "{not json".to_string()),
+        ("unknown-field", format!("{{\"roots\":[\"{root}\"]}}")),
+        ("short-hex", "{\"allow_roots\":[\"abcd\"]}".to_string()),
+        (
+            "uppercase-hex",
+            format!("{{\"allow_roots\":[\"{}\"]}}", "AB".repeat(32)),
+        ),
+        (
+            "duplicate-entry",
+            format!("{{\"allow_roots\":[\"{root}\",\"{root}\"]}}"),
+        ),
+    ];
+    for (stem, body) in cases {
+        let policy = write_policy(dir.path(), &format!("{stem}.json"), &body);
+        assert_policy_refuses(dir.path(), &key, &commitment, &policy, stem);
+    }
+}
