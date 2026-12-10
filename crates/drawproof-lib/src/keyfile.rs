@@ -44,7 +44,10 @@ fn owner_matches(file_uid: u32, effective_uid: u32) -> bool {
 impl KeyFile {
     pub fn signing_key(&self) -> Result<SigningKey> {
         util::validate_name(&self.name, "keyfile.name")?;
-        let seed = SeedBytes(util::canonical::<32>(&self.secret_key, "keyfile.secret_key")?);
+        let seed = SeedBytes(util::canonical::<32>(
+            &self.secret_key,
+            "keyfile.secret_key",
+        )?);
         Ok(SigningKey::from_bytes(&seed.0))
     }
 }

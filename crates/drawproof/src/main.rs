@@ -61,7 +61,11 @@ struct Draw {
     k: u64,
     #[arg(long)]
     signer_key: Option<PathBuf>,
-    #[arg(long = "signer-key-env", alias = "key-env", conflicts_with = "signer_key")]
+    #[arg(
+        long = "signer-key-env",
+        alias = "key-env",
+        conflicts_with = "signer_key"
+    )]
     signer_key_env: Option<String>,
     #[arg(long = "receipt")]
     receipts: Vec<PathBuf>,
@@ -231,31 +235,40 @@ fn verdict_for(
     report: Option<String>,
     error: Option<String>,
 ) -> VerifyVerdict {
-    let (chain, commitment_sha256, n, sample_count, beacon_round, timely, present, required, signers) =
-        match checked {
-            CheckedBundle::Policy(verified) => (
-                &verified.chain,
-                &verified.commitment_sha256,
-                verified.commitment.n,
-                verified.sample_count,
-                verified.beacon_round,
-                verified.timely_receipts,
-                verified.receipts_present,
-                verified.required,
-                Some(verified.policy_signers),
-            ),
-            CheckedBundle::Unpinned(verified) => (
-                &verified.chain,
-                &verified.commitment_sha256,
-                verified.commitment.n,
-                verified.sample_count,
-                verified.beacon_round,
-                verified.timely_receipts,
-                verified.receipts_present,
-                verified.required,
-                None,
-            ),
-        };
+    let (
+        chain,
+        commitment_sha256,
+        n,
+        sample_count,
+        beacon_round,
+        timely,
+        present,
+        required,
+        signers,
+    ) = match checked {
+        CheckedBundle::Policy(verified) => (
+            &verified.chain,
+            &verified.commitment_sha256,
+            verified.commitment.n,
+            verified.sample_count,
+            verified.beacon_round,
+            verified.timely_receipts,
+            verified.receipts_present,
+            verified.required,
+            Some(verified.policy_signers),
+        ),
+        CheckedBundle::Unpinned(verified) => (
+            &verified.chain,
+            &verified.commitment_sha256,
+            verified.commitment.n,
+            verified.sample_count,
+            verified.beacon_round,
+            verified.timely_receipts,
+            verified.receipts_present,
+            verified.required,
+            None,
+        ),
+    };
     VerifyVerdict {
         verdict,
         policy_applied: matches!(checked, CheckedBundle::Policy(_)),
@@ -380,8 +393,8 @@ fn draw(args: Draw) -> Result<()> {
         let bytes = read_capped(path, MAX_DOCUMENT_BYTES, "receipt")?;
         receipts.push(serde_json::from_slice::<receipt::Receipt>(&bytes)?);
     }
-    let available =
-        receipts.len() as u64 + u64::from(args.signer_key.is_some() || args.signer_key_env.is_some());
+    let available = receipts.len() as u64
+        + u64::from(args.signer_key.is_some() || args.signer_key_env.is_some());
     if args.required == 0 || args.required > available {
         bail!(
             "bundle.required: need {} receipts, have {available}",
@@ -564,7 +577,11 @@ fn report(args: Report) -> Result<u8> {
                 Ok(3)
             }
             CheckedBundle::Unpinned(unpinned) => {
-                write_atomic(&args.out, report::html_unpinned(unpinned).as_bytes(), "report")?;
+                write_atomic(
+                    &args.out,
+                    report::html_unpinned(unpinned).as_bytes(),
+                    "report",
+                )?;
                 print_json(&verdict_for(
                     &checked,
                     "unpinned",
@@ -587,7 +604,11 @@ fn report(args: Report) -> Result<u8> {
                 );
                 return Ok(3);
             }
-            write_atomic(&args.out, report::html_unpinned(unpinned).as_bytes(), "report")?;
+            write_atomic(
+                &args.out,
+                report::html_unpinned(unpinned).as_bytes(),
+                "report",
+            )?;
             println!(
                 "report: {} (local-only; no signer policy supplied)",
                 args.out.display()

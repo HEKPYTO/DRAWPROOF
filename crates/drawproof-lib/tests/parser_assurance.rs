@@ -101,10 +101,7 @@ fn merkle_valid_proofs_from_both_constructions_up_to_130() {
         for index in 0..n {
             for (kind, proof) in [
                 ("proof", merkle::proof(&leaves, index).unwrap()),
-                (
-                    "levels",
-                    merkle::proof_from_levels(&levels, index).unwrap(),
-                ),
+                ("levels", merkle::proof_from_levels(&levels, index).unwrap()),
             ] {
                 assert!(
                     merkle::verify_inclusion(leaves[index], index as u64, n as u64, &proof, root),
@@ -249,13 +246,7 @@ fn manifest_generated_valid_matches_reference() {
             );
             let proof = manifest.proof(index).unwrap();
             assert!(
-                merkle::verify_inclusion(
-                    leaf,
-                    index as u64,
-                    manifest.len(),
-                    &proof,
-                    manifest.root
-                ),
+                merkle::verify_inclusion(leaf, index as u64, manifest.len(), &proof, manifest.root),
                 "trial={trial} index={index} manifest proof rejected"
             );
         }

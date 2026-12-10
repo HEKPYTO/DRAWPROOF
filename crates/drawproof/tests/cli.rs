@@ -501,14 +501,24 @@ fn verify_json_rejected_tampered_bundle() {
     fs::write(&bad, serde_json::to_vec(&value).unwrap()).unwrap();
     let output = Command::cargo_bin("drawproof")
         .unwrap()
-        .args(["verify", "--json", bad.to_str().unwrap(), "--allow-unpinned"])
+        .args([
+            "verify",
+            "--json",
+            bad.to_str().unwrap(),
+            "--allow-unpinned",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let value = stdout_json(&output);
     assert_eq!(value["verdict"], json!("rejected"));
     assert_eq!(value["policy_applied"], json!(false));
-    assert!(value["error"].as_str().unwrap().contains("commitment.nonce"));
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("commitment.nonce")
+    );
 }
 
 #[test]

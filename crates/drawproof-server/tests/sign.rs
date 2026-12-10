@@ -913,7 +913,12 @@ fn sign_json_refused_by_policy() {
     let value = stdout_json(&output);
     assert_eq!(value["verdict"], json!("refused"));
     assert_eq!(value["commitment_policy_applied"], json!(true));
-    assert!(value["error"].as_str().unwrap().contains("commitment.policy"));
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("commitment.policy")
+    );
     assert!(!out.exists());
     assert!(!log_path.exists());
 }
