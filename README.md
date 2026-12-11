@@ -194,7 +194,7 @@ pre-commit install
 ```
 
 CI runs format, clippy with warnings denied, the full test suite, an MSRV
-job at Rust 1.92, the markdown policy, a release build, and a gitleaks
+job at Rust 1.92, a release build, and a gitleaks
 secret scan with full history. The
 ignored test fetches a live quicknet beacon and runs on demand or on the nightly
 job.

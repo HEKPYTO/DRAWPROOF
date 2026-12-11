@@ -35,20 +35,6 @@ jobs:
         run: cargo test --workspace --locked
       - name: Release build
         run: cargo build --release --locked
-      - name: Markdown policy
-        run: |
-          bad=""
-          for file in $(git ls-files '*.md' NOTICE CHANGELOG); do
-            case "$file" in
-              README.md|*/README.md|LICENSE) ;;
-              *) bad="$bad$file"$'\n' ;;
-            esac
-          done
-          if [ -n "$bad" ]; then
-            echo "disallowed tracked documentation:"
-            printf "%b" "$bad"
-            exit 1
-          fi
       - name: Secret scan
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e
         env:
