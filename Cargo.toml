@@ -12,7 +12,7 @@ license = "Apache-2.0"
 anyhow = "1.0"
 assert_cmd = "2.0"
 clap = { version = "4.5", features = ["derive"] }
-drand = { version = "0.6.0", default-features = false, features = ["bls12-381", "std"] }
+drand = { version = "0.8.0", default-features = false, features = ["bls12-381", "std"] }
 ed25519-dalek = "3.0.0"
 getrandom = "0.4"
 hex = "0.4"

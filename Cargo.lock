@@ -503,9 +503,9 @@ dependencies = [
 
 [[package]]
 name = "drand"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0ea63447f6848b7d1a7001b534beaba65d3af33322c911f1dbe2cbd075c9f8a"
+checksum = "481822e4f78eaa1c137a04d6671465703399b6c6d46dddc3b718dad41a2d52d3"
 dependencies = [
  "ark-bls12-381",
  "ark-ec",
